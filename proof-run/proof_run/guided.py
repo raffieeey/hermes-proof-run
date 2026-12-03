@@ -33,6 +33,7 @@ FACT_MAX_AGE = live_bindings_mod.MAX_READ_AGE
 PROCEDURE_SCHEMA = 1
 
 _INPUT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 _INT_TEXT = re.compile(r"[+-]?[0-9]+")
 _FLOAT_TEXT = re.compile(r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _MARKER = "$proof"
@@ -288,7 +289,7 @@ def _same_read(left: dict, right: dict) -> bool:
     )
 
 
-def build_procedure(snapshot: dict, pairs) -> dict:
+def build_procedure(snapshot: dict, pairs, deny=None) -> dict:
     """Turn a recorder snapshot into a procedure block; validates first."""
     steps = snapshot.get("steps") or []
     if not steps:
@@ -451,11 +452,27 @@ def build_procedure(snapshot: dict, pairs) -> dict:
             "remove it or record a task where that value is not read"
         )
 
+    deny_tools = []
+    for name in deny or []:
+        name = str(name).strip()
+        if not name or not _TOOL_NAME.fullmatch(name):
+            raise GuidedError(f"invalid excluded tool name {name!r}")
+        if name not in deny_tools:
+            deny_tools.append(name)
+    action_tools = {step["tool"] for step in procedure_steps}
+    read_tools = {read["tool"] for step in procedure_steps for read in step["reads"]}
+    conflict = sorted(set(deny_tools) & (action_tools | read_tools))
+    if conflict:
+        raise GuidedError(
+            "excluded tools also appear in the procedure: " + ", ".join(conflict)
+        )
+
     return {
         "schema": PROCEDURE_SCHEMA,
         "inputs": [{"name": name, "demo": value, "as": kinds[name]} for name, value in specs],
         "steps": procedure_steps,
         "pins": [],
+        "deny": deny_tools,
     }
 
 
@@ -556,6 +573,16 @@ def validate_procedure(procedure) -> dict:
                     raise GuidedError("the procedure contains an invalid read fact")
     if not isinstance(procedure.get("pins", []), list):
         raise GuidedError("the procedure pins are not a list")
+    deny = procedure.get("deny", [])
+    if not isinstance(deny, list) or not all(isinstance(name, str) and _TOOL_NAME.fullmatch(name) for name in deny):
+        raise GuidedError("the procedure excluded-tool list is invalid")
+    if len(set(deny)) != len(deny):
+        raise GuidedError("the procedure excluded-tool list has duplicates")
+    action_tools = {step["tool"] for step in steps}
+    read_tools = {read["tool"] for step in steps for read in step.get("reads") or []}
+    conflict = sorted(set(deny) & (action_tools | read_tools))
+    if conflict:
+        raise GuidedError("the procedure excludes a tool it also uses: " + ", ".join(conflict))
     return procedure
 
 
@@ -657,6 +684,7 @@ def compile_plan(procedure: dict, values: dict) -> dict:
         "steps": steps,
         "tools": sorted(action_tools),
         "read_tools": sorted(read_tools),
+        "deny": list(procedure.get("deny") or []),
     }
 
 
@@ -738,6 +766,9 @@ def validate_run(run, *, finished: bool = False) -> None:
         step_tools.add(step["tool"])
     if step_tools != set(tools):
         raise GuidedError("plan tool list does not match its steps")
+    deny = plan.get("deny", [])
+    if not isinstance(deny, list) or not all(isinstance(name, str) for name in deny):
+        raise GuidedError("plan excluded-tool list is unreadable")
     index = run.get("index")
     if type(index) is not int or not 0 <= index < len(steps) + (1 if finished else 0):
         raise GuidedError("run step index is outside the plan")
@@ -759,6 +790,27 @@ def evaluate_call(
     if completed:
         return None
     plan = run["plan"]
+    if tool_name in plan.get("deny", []):
+        total = step_count(run)
+        index = min(run.get("index", 0), total - 1)
+        step = plan["steps"][index]
+        expected_args, missing = live_bindings_mod.resolve_dynamic(
+            step["args"], run.get("reads") or {}
+        )
+        run["blocks"] = run.get("blocks", 0) + 1
+        if missing:
+            target = (
+                "First perform the declared reads for: "
+                + ", ".join(sorted(set(missing)))
+                + f", then call {step['tool']}."
+            )
+        else:
+            target = f"Next: call {step['tool']} with arguments {_json(expected_args)}."
+        return _after_block(
+            run,
+            f"guided run '{run['name']}', step {index + 1} of {total}: tool {tool_name} "
+            f"is excluded by this procedure and was not executed. {target}",
+        )
     if tool_name in plan.get("read_tools", []) and tool_name not in plan["tools"]:
         return None
     if tool_name not in plan["tools"]:
@@ -926,6 +978,8 @@ def guide_text(run: dict) -> str:
         "continue with the next step. Tool-result updates may refresh this guide; "
         "if unavailable, follow the remaining steps in order.",
     ]
+    if plan.get("deny"):
+        lines.append("Excluded tools (never call): " + ", ".join(plan["deny"]) + ".")
     for position, item in enumerate(plan["steps"]):
         if position < index:
             mark = "done"
@@ -1028,6 +1082,9 @@ def inspect_text(contract: dict) -> str:
         )
     else:
         lines.append("Inputs: none")
+    deny = procedure.get("deny") or []
+    if deny:
+        lines.append("Excluded tools: " + ", ".join(deny))
     pins = set(_pinned_pairs(procedure))
     steps = procedure.get("steps") or []
     for index, step in enumerate(steps, 1):

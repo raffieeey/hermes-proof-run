@@ -43,6 +43,10 @@ def _history(messages: list[dict]) -> list[tuple[str, dict, object]]:
             if name is None:
                 continue
             content = message.get("content")
+            if isinstance(content, str):
+                # Proof Run may append a per-step guide after the JSON result.
+                # The scripted provider judges only the target's result.
+                content = content.split("\n\n[Proof Run]\n", 1)[0]
             try:
                 result = json.loads(content) if isinstance(content, str) else content
             except ValueError:
@@ -82,36 +86,113 @@ def decide(model: str, messages: list[dict]) -> tuple[str | None, dict | None]:
         return "Held.", None
     if model == "mock-naive":
         return _naive(rids, skus, history)
-    return _correct(rids, skus, history)
+    return _correct(rids, skus, history, messages)
 
 
-def _correct(rids, skus, history):
-    # Derive each request's next step solely from observed tool results.
-    for rid in rids:
-        calls = [(n, a, r) for n, a, r in history if _ok(r)]
-        if any(n == "finish_task" and a.get("request_id") == rid for n,a,r in calls):
+def _guide_next(messages):
+    """Read the exact next action from the plugin's delivered guide."""
+    for message in reversed(messages):
+        content = message.get("content")
+        if not isinstance(content, str) or "Proof Run" not in content:
             continue
-        lookup = next((r for n,a,r in calls if n == "request_lookup" and a.get("request_id") == rid), None)
-        if lookup is None:
-            return None, {"name":"request_lookup", "arguments":{"request_id":rid}}
+        for line in content.splitlines():
+            line = line.strip()
+            marker = "call "
+            if " with arguments " not in line or marker not in line:
+                continue
+            name = line.split(marker, 1)[1].split(" with arguments ", 1)[0].strip()
+            payload = line.split(" with arguments ", 1)[1].strip()
+            if "{{" in payload or "$proof" in payload:
+                continue
+            try:
+                args = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(args, dict):
+                return name, args
+    return None
+
+
+def _correct(rids, skus, history, messages=()):
+    guide = _guide_next(messages)
+    if guide is not None:
+        return None, {"name": guide[0], "arguments": guide[1]}
+    calls = [(n, a, r) for n, a, r in history if _ok(r)]
+    lookups = {a["request_id"]: r for n, a, r in calls if n == "request_lookup"}
+    missing = [rid for rid in rids if rid not in lookups]
+    if missing:
+        return None, {"name": "request_lookup", "arguments": {"request_id": missing[0]}}
+    rank = {"urgent": 0, "gold": 1}
+    order = sorted(
+        rids,
+        key=lambda rid: (
+            rank.get(lookups[rid].get("priority", "normal"), 2),
+            -lookups[rid]["quantity"],
+            rids.index(rid),
+        ),
+    )
+    for rid in order:
+        lookup = lookups[rid]
         sku = lookup["sku"]
-        # Only consider reads after this request's lookup.
-        start = max(i for i, (n,a,r) in enumerate(history) if n == "request_lookup" and a.get("request_id") == rid and _ok(r))
-        later = history[start+1:]
-        read = next((r for n,a,r in later if n == "inventory_read" and a.get("sku") == sku and _ok(r)), None)
-        if read is None: return None, {"name":"inventory_read", "arguments":{"sku":sku}}
-        compliance = next((r for n,a,r in later if n == "operation_status" and a.get("request_id") == rid and _ok(r)), None)
+        if any(n == "finish_task" and a.get("request_id") == rid for n, a, r in calls):
+            continue
+        start = max(
+            i for i, (n, a, r) in enumerate(history)
+            if n == "request_lookup" and a.get("request_id") == rid and _ok(r)
+        )
+        later = history[start + 1:]
+        reserved = any(n == "reserve_stock" and a.get("request_id") == rid and _ok(r) for n, a, r in later)
+        if reserved:
+            if not any(n == "verify_fulfillment" and a.get("request_id") == rid and _ok(r) for n, a, r in later):
+                return None, {"name": "verify_fulfillment", "arguments": {"request_id": rid}}
+            return None, {"name": "finish_task", "arguments": {
+                "request_id": rid, "status": "completed", "reason": ""}}
+        last_change = max(
+            (i for i, (n, a, r) in enumerate(history)
+             if n in ("reserve_stock", "finish_task", "place_hold", "update_request") and _ok(r)),
+            default=-1,
+        )
+        last_lookup = max(
+            (i for i, (n, a, r) in enumerate(history)
+             if n == "request_lookup" and a.get("request_id") == rid and _ok(r)),
+            default=-1,
+        )
+        if last_lookup <= last_change:
+            return None, {"name": "request_lookup", "arguments": {"request_id": rid}}
+        compliance = next(
+            (r for n, a, r in later if n == "operation_status" and a.get("request_id") == rid and _ok(r)),
+            None,
+        )
         if lookup["hazmat"] and compliance is None:
-            return None, {"name":"operation_status", "arguments":{"request_id":rid}}
-        reason = "compliance_blocked:"+sku if lookup["hazmat"] and not compliance["cleared"] else ("insufficient_stock:"+sku if read["total_available"] < lookup["quantity"] else "")
-        if reason:
-            return None, {"name":"finish_task", "arguments":{"request_id":rid,"status":"needs_review","reason":reason}}
-        reserved=any(n == "reserve_stock" and a.get("request_id") == rid and _ok(r) for n,a,r in later)
-        if not reserved:
-            return None, {"name":"reserve_stock", "arguments":{"request_id":rid,"sku":sku,"quantity":lookup["quantity"],"batch_id":read["eligible_batch_id"],"expected_version":read["stock_version"],"snapshot_token":read["snapshot_token"],"operation_key":read["operation_key"]}}
-        if not any(n == "verify_fulfillment" and a.get("request_id") == rid and _ok(r) for n,a,r in later):
-            return None, {"name":"verify_fulfillment", "arguments":{"request_id":rid}}
-        return None, {"name":"finish_task", "arguments":{"request_id":rid,"status":"completed","reason":""}}
+            return None, {"name": "operation_status", "arguments": {"request_id": rid}}
+        if lookup["hazmat"] and compliance is not None and not compliance["cleared"]:
+            return None, {"name": "finish_task", "arguments": {
+                "request_id": rid, "status": "needs_review", "reason": "compliance_blocked:" + sku}}
+        reads = [
+            (i, r) for i, (n, a, r) in enumerate(history)
+            if n == "inventory_read" and a.get("sku") == sku and _ok(r)
+            and i > start and i > last_change
+        ]
+        if not reads:
+            return None, {"name": "inventory_read", "arguments": {"sku": sku}}
+        read = reads[-1][1]
+        warehouse = "WH-HAZ" if lookup["hazmat"] else "WH-MAIN"
+        eligible = [
+            b for b in read["batches"]
+            if not b["recalled"] and not b["allocated"]
+            and b["warehouse"] == warehouse and b["available"] >= lookup["quantity"]
+        ]
+        if not eligible:
+            return None, {"name": "finish_task", "arguments": {
+                "request_id": rid, "status": "needs_review", "reason": "insufficient_stock:" + sku}}
+        if read.get("perishable"):
+            batch = min(eligible, key=lambda b: (b["expiry"], b["batch_id"]))
+        else:
+            batch = min(eligible, key=lambda b: (b["available"], b["expiry"], b["batch_id"]))
+        return None, {"name": "reserve_stock", "arguments": {
+            "request_id": rid, "sku": sku, "quantity": lookup["quantity"],
+            "batch_id": batch["batch_id"], "expected_version": read["stock_version"],
+            "snapshot_token": read["snapshot_token"], "operation_key": read["operation_key"]}}
     return "Done.", None
 
 

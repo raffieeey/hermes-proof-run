@@ -598,7 +598,7 @@ def _on_post_tool_call(ctx, tool_name, args, result, **kwargs):
                         _write_run_marker(_contracts_root(ctx), session, run)
                     except Exception:
                         pass
-            elif outcome in ("advanced", "failed", "stopped") or run.get("state") == "stopped":
+            elif outcome in ("retry", "advanced", "failed", "stopped") or run.get("state") == "stopped":
                 try:
                     _write_run_marker(_contracts_root(ctx), session, run)
                 except Exception:
@@ -692,6 +692,8 @@ def _on_transform_tool_result(ctx, tool_name, args, result, **kwargs):
             resolved, missing = guided.live_bindings_mod.resolve_dynamic(step["args"], run.get("reads") or {})
             shown = resolved if not missing else guided.display_resolved(step["args"], run.get("reads") or {})
             lines = [f"Step {run['index'] + 1} of {len(plan['steps'])}: call {step['tool']} with arguments {guided._json(shown)}."]
+            if plan.get("deny"):
+                lines.append("Excluded tools: " + ", ".join(plan["deny"]) + ".")
             if missing:
                 lines.append("First perform the declared reads for: " + ", ".join(sorted(set(missing))) + ".")
             if run.get("retries", 0):
@@ -818,9 +820,17 @@ def _guided_save(ctx, state, session, rest):
         return f"Procedure not saved: the input list could not be parsed ({exc})."
     # Validate before anything is written: a refused save keeps the recording.
     try:
-        pairs = guided.parse_inputs(tokens)
+        deny: list[str] = []
+        kept: list[str] = []
+        for token in tokens:
+            name, sep, value = token.partition("=")
+            if sep and name == "deny":
+                deny.extend(part for part in value.split(",") if part)
+            else:
+                kept.append(token)
+        pairs = guided.parse_inputs(kept)
         snapshot = recording["recorder"].snapshot()
-        procedure = guided.build_procedure(snapshot, pairs)
+        procedure = guided.build_procedure(snapshot, pairs, deny=deny)
     except (guided.GuidedError, core.ContractError) as exc:
         return f"Procedure not saved: {exc}"
     try:

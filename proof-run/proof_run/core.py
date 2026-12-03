@@ -137,6 +137,11 @@ def fact_key(tool: str, args: dict) -> str:
 
 def _parse_result(result: Any) -> Any:
     if isinstance(result, str):
+        # The plugin's own per-step guide is appended after the tool result and
+        # can reach a second post_tool_call observer. Strip only that framing so
+        # the target's JSON is parsed once, never the advisory text.
+        if "\n\n[Proof Run]\n" in result:
+            result = result.split("\n\n[Proof Run]\n", 1)[0]
         try:
             parsed = json.loads(result)
             if isinstance(parsed, (dict, list)):

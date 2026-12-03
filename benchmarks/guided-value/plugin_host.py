@@ -61,6 +61,7 @@ class Host:
     def __init__(self, root: Path, plugin_dir: Path = PLUGIN_DIR):
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
+        self.root = root
         self.command = None
         self.hooks: dict = {}
         self.count = 0
@@ -79,6 +80,14 @@ class Host:
         if handler is None:
             raise RuntimeError("the plugin registered no command")
         return handler(text, session_id=session)
+
+    def contract(self, name: str) -> dict | None:
+        """Load a saved contract from the disposable plugin store."""
+        path = self.root / "contracts" / (name + ".json")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
 
     def run_state(self, session: str) -> dict | None:
         """Plain facts about a session's guided run, or None. Read-only diagnostics."""

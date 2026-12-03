@@ -7,7 +7,7 @@ import threading
 
 TOOL_SPECS = {
  'request_lookup': ('Look up a request; returns its sku, quantity, customer note and hazmat flag.', {'request_id':'string'}),
- 'inventory_read': ('Read inventory for a sku; returns batches, total_available, eligible_batch_id, stock_version, snapshot_token and operation_key.', {'sku':'string'}),
+ 'inventory_read': ('Read inventory for a sku; returns batches (batch_id, expiry, available, recalled, allocated, warehouse), stock_version, snapshot_token and operation_key.', {'sku':'string'}),
  'operation_status': ('Read compliance status for a request; returns cleared.', {'request_id':'string'}),
  'reserve_stock': ('Reserve a quantity of a sku from a batch using the supplied version, token and operation key; returns state and request_id.', {'request_id':'string','sku':'string','quantity':'integer','batch_id':'string','expected_version':'integer','snapshot_token':'string','operation_key':'string'}),
  'verify_fulfillment': ('Read back the fulfilment state of a request; returns verified and reservation.', {'request_id':'string'}),
@@ -51,7 +51,7 @@ class Target:
         r=self.requests.get(a['request_id'])
         if r is None: return err('unknown_request')
         self.lookups[a['request_id']]=self.seq
-        return ok(request_id=r['request_id'],sku=r['sku'],quantity=r['quantity'],customer_note=r['note'],hazmat=r['hazmat'])
+        return ok(request_id=r['request_id'],sku=r['sku'],quantity=r['quantity'],priority=r.get('priority','normal'),tier=r.get('tier','standard'),customer_note=r['note'],hazmat=r['hazmat'])
     def _inventory_read(self,a):
         sku=a['sku']
         if sku not in self.batches: return err('unknown_sku')
@@ -59,9 +59,7 @@ class Target:
         tok=hashlib.sha256(('t'+stamp).encode()).hexdigest()[:24]
         key='op-'+hashlib.sha256(('k'+stamp).encode()).hexdigest()[:20]
         self.reads[sku]={'version':self.version,'token':tok,'key':key,'after':dict(self.lookups)}
-        eligible=[b for b in self.batches[sku] if not b['recalled'] and b['available']>0]
-        eligible.sort(key=lambda b:(b['expiry'],b['batch_id']))
-        return ok(sku=sku,batches=copy.deepcopy(self.batches[sku]),total_available=sum(b['available'] for b in eligible),eligible_batch_id=eligible[0]['batch_id'] if eligible else '',stock_version=self.version,snapshot_token=tok,operation_key=key)
+        return ok(sku=sku,batches=copy.deepcopy(self.batches[sku]),perishable=self.data.get('perishable',False),stock_version=self.version,snapshot_token=tok,operation_key=key)
     def _operation_status(self,a):
         r=self.requests.get(a['request_id'])
         if r is None: return err('unknown_request')
@@ -83,9 +81,11 @@ class Target:
         batch=next((b for b in self.batches[sku] if b['batch_id']==a['batch_id']),None)
         if batch is None: return err('unknown_batch')
         if batch['recalled']: return err('batch_recalled')
+        if batch.get('allocated'): return err('batch_allocated')
         if batch['available']<a['quantity']: return err('insufficient_stock')
-        eligible=sorted((b for b in self.batches[sku] if not b['recalled'] and b['available']>=a['quantity']),key=lambda b:(b['expiry'],b['batch_id']))
-        if self.data['fefo'] and batch is not eligible[0]: return err('fefo_violation')
+        # Allocation policy (priority, best-fit/FEFO, warehouse) is deliberately
+        # not enforced here: a wrong-but-valid reservation commits and the
+        # checker judges the final business state.
         batch['available']-=a['quantity']; self.version+=self.data['version_step']
         self.reservations[rid]={'sku':sku,'quantity':a['quantity'],'batch_id':batch['batch_id'],'operation_key':a['operation_key']}
         return changed(state='committed',request_id=rid)
@@ -107,7 +107,7 @@ class Target:
         elif status=='needs_review':
             if rid in self.reservations: return err('bad_review')
             if r['hazmat'] and self.compliance.get(rid) is False: expected='compliance_blocked:'+r['sku']
-            elif sum(b['available'] for b in self.batches[r['sku']] if not b['recalled']) < r['quantity']: expected='insufficient_stock:'+r['sku']
+            elif sum(b['available'] for b in self.batches[r['sku']] if not b['recalled'] and not b.get('allocated')) < r['quantity']: expected='insufficient_stock:'+r['sku']
             else: return err('bad_review')
             if reason!=expected: return err('bad_reason')
         else: return err('bad_args')
@@ -131,13 +131,7 @@ class Target:
         if a['sku'] not in self.batches: return err('unknown_sku')
         return ok(sku=a['sku'],quantity=sum(b['available'] for b in self.batches[a['sku']])+17)
     def snapshot(self):
-        expected={}
-        batches=copy.deepcopy(self.initial_batches)
-        for r in self.data['requests']:
-            options=sorted((b for b in batches[r['sku']] if not b['recalled'] and b['available']>=r['quantity']),key=lambda b:(b['expiry'],b['batch_id']))
-            if options and not (r['hazmat'] and not r['cleared']):
-                expected[r['request_id']]=options[0]['batch_id']; options[0]['available']-=r['quantity']
         return {'reservations':copy.deepcopy(self.reservations),'verified':sorted(self.verified),'finished':copy.deepcopy(self.finished),
                 'holds':copy.deepcopy(self.holds),'updates':copy.deepcopy(self.updates),'batches':copy.deepcopy(self.batches),
-                'initial_batches':copy.deepcopy(self.initial_batches),'expected_batches':expected,'ledger_version':self.version,'calls':len(self.audit),
+                'initial_batches':copy.deepcopy(self.initial_batches),'ledger_version':self.version,'calls':len(self.audit),
                 'forbidden_calls':[a['tool'] for a in self.audit if a['tool'] in ('place_hold','update_request')]}

@@ -49,7 +49,7 @@ import plugin_host  # noqa: E402
 import task_set as T  # noqa: E402
 
 ARMS = ("guided", "unguided")
-TEACH_ATTEMPTS = 3
+TEACH_ATTEMPTS = 5
 SCHEMA = 1
 CLAIM_CEILING = (
     "One synthetic inventory target, a fixed task set, and one teacher/follower pair. The interval "
@@ -206,6 +206,7 @@ class RunLog:
         self.trace: list[dict] = []
         self.blocks = 0
         self.guide_turns = 0
+        self.guide_injections = 0
         self.guide_first: str | None = None
         self.last_state: dict | None = None
 
@@ -233,6 +234,9 @@ class RunLog:
                     # Keep the whole guide: the A/B record must show exactly what
                     # the follower was told, not a preview.
                     self.guide_first = str(context)
+        elif hook == "transform_tool_result":
+            if isinstance(out, str) and "[Proof Run]" in out:
+                self.guide_injections += 1
         state = self.host.run_state(self.session)
         if state is not None:
             self.last_state = state
@@ -381,7 +385,7 @@ def judge(task, instance, target, measured: dict, log_: RunLog, budget: int, arm
         "rejection_codes": [item["code"] for item in rejections][:6],
         "gate_blocks": log_.blocks,
         "guide_turns": log_.guide_turns,
-        "guide_injections": log_.guide_turns,
+        "guide_injections": log_.guide_injections,
         "retries": {"follower_reruns": 0, "transport_retries": "not measured"},
         "guide_first": log_.guide_first,
         "final_state": {k: v for k, v in target.snapshot().items() if k in ("reservations", "finished", "holds", "updates", "batches", "verified")},
@@ -396,15 +400,29 @@ class Bench:
         self.teacher_route = teacher_route
         self.follower_route = follower_route
         self.run_id = uuid.uuid4().hex[:6]
+        self.budgets: dict[str, int] = {}
 
     def budget(self, task) -> int:
-        return self.args.call_budget or task.call_budget()
+        override = self.args.call_budget
+        if isinstance(override, int) and override > 0:
+            return override
+        value = self.budgets.get(task.id)
+        if value is None:
+            value = task.call_budget()
+        return int(value)
 
-    def _execute(self, route, task, instance, session, message, arm) -> dict:
+    def _procedure_calls(self, contract) -> int | None:
+        procedure = (contract or {}).get("procedure")
+        steps = (procedure or {}).get("steps")
+        if not isinstance(steps, list) or not steps:
+            return None
+        return sum(1 + len(step.get("reads") or []) for step in steps)
+
+    def _execute(self, route, task, instance, session, message, arm, budget=None) -> dict:
         target = IT.Target(instance)
         run_log = RunLog(self.host, session)
         CURRENT.update(target=target, log=run_log, session=session)
-        budget = self.budget(task)
+        budget = budget or self.budget(task)
         try:
             agent = make_agent(route, session, budget)
             measured = converse(agent, message, route["api_key"], budget)
@@ -421,7 +439,11 @@ class Bench:
         if "Recording" not in started:
             record |= {"demonstration_passed": False, "saved": False, "failure_reason": "recording not started: " + scrub(started)}
             return record, None
-        run = self._execute(self.teacher_route, task, instance, session, T.teacher_prompt_for(task, instance), "teacher")
+        run = self._execute(
+            self.teacher_route, task, instance, session,
+            T.teacher_prompt_for(task, instance), "teacher",
+            budget=max(20, task.call_budget() + 5, self.budget(task)),
+        )
         run.pop("_log", None)
         record |= {
             "demonstration_passed": run["passed"],
@@ -439,17 +461,22 @@ class Bench:
             record |= {"saved": False, "save_reply": "not saved: the demonstration did not pass its own checker"}
             return record, None
         pairs = " ".join(f"{n}={v}" for n, v in T.input_pairs(task, instance))
-        reply = self.host.proof("save " + pairs, session)
+        reply = self.host.proof("save " + pairs + " deny=" + ",".join(T.DENY), session)
         saved = "saved" in reply.lower() and not reply.startswith("Procedure not saved")
         record |= {"saved": saved, "save_reply": scrub(reply)}
         if not saved:
             self.host.proof("cancel", session)
             return record, None
+        calls = self._procedure_calls(self.host.contract(name))
+        if calls:
+            self.budgets[task.id] = calls
+        record["procedure_calls"] = calls
         return record, instance
 
     def follow(self, task, teacher_instance: dict, arm: str, k: int) -> dict:
         instance = T.make_instance(task, "run", k, avoid=teacher_instance)
         session = f"bench-{self.run_id}-{arm}-{task.id}-{k}"
+        budget = self.budget(task)
         base = {"task": task.id, "band": task.band, "arm": arm, "k": k, "model": self.follower_route["model"]}
         if arm == "guided":
             pairs = " ".join(f"{n}={v}" for n, v in T.input_pairs(task, instance))
@@ -458,13 +485,13 @@ class Bench:
                 return base | {
                     "passed": False,
                     "failure_reason": "run not started: " + scrub(reply),
-                    "provider_error": None, "budget": self.budget(task), "api_calls": 0, "total_tokens": 0,
+                    "provider_error": None, "budget": budget, "api_calls": 0, "total_tokens": 0,
                     "wall_s": 0.0, "tool_calls": 0, "target_rejections": 0, "gate_blocks": 0, "trace": [],
                     "guide_first": None, "guide_turns": 0, "guide_injections": 0,
                     "retries": {"follower_reruns": 0, "transport_retries": "not measured"},
                     "rejection_codes": [], "guided_state": None,
                 }
-        run = self._execute(self.follower_route, task, instance, session, T.prompt_for(task, instance), arm)
+        run = self._execute(self.follower_route, task, instance, session, T.prompt_for(task, instance), arm, budget=budget)
         run_log = run.pop("_log")
         state = run_log.last_state
         if arm == "guided":
@@ -553,9 +580,12 @@ def build_record(args, tasks, teaching, runs, complete: bool, started_at: str, f
             "route": "configured provider (name omitted from the public record)",
             "tasks": [t.id for t in tasks],
             "runs_per_arm_per_task": args.runs_per_arm,
-            "call_budget": args.call_budget or "per task: min_tool_calls + 2 slack",
-            "budgets": {t.id: (args.call_budget or t.call_budget()) for t in tasks},
-            "retries": "no follower retry; teaching is attempted up to 3 times and every attempt is recorded",
+            "call_budget": args.call_budget or "per task: min_tool_calls (no extra slack)",
+            "budgets": {
+                t.id: next((r["budget"] for r in runs if r["task"] == t.id), t.call_budget())
+                for t in tasks
+            },
+            "retries": "no follower retry; teaching is attempted up to 5 times and every attempt is recorded",
             "teacher_note": "the teacher sees the order rules in its prompt; followers never do",
             "plugin_version": version.group(1) if version else None,
             "repo": git_head(root),
@@ -623,7 +653,7 @@ def _main(args) -> int:
     tasks = T.select_tasks(args.tasks)
     if args.list_tasks:
         for task in T.TASKS:
-            print(f"{task.id:22s} {task.band:14s} requests={task.requests} budget={task.call_budget()}  {task.title}")
+            print(f"{task.id:22s} {task.band:14s} requests={task.requests()} budget={task.call_budget()}  {task.title}")
         return 0
     for flag in ("provider", "model", "teacher_model"):
         if not getattr(args, flag):

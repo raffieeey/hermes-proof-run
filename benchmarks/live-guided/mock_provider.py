@@ -43,6 +43,10 @@ def _history(messages: list[dict]) -> list[tuple[str, dict, object]]:
             if name is None:
                 continue
             content = message.get("content")
+            if isinstance(content, str):
+                # Proof Run may append a per-step guide after the JSON result.
+                # The scripted provider judges only the target's result.
+                content = content.split("\n\n[Proof Run]\n", 1)[0]
             try:
                 result = json.loads(content) if isinstance(content, str) else content
             except ValueError:

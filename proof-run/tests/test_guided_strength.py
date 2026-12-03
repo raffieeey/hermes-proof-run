@@ -157,3 +157,25 @@ class StrengthTests(GuidedCase):
         h.proof("run deploy version=2.2.0", "run")
         self.ran("terminal", {"command": "./deploy.sh api 2.2.0"}, {"error": "unknown"}, "run")
         self.assertEqual(h._proof_run_state["runs"]["run"]["state"], "stopped")
+
+    def test_excluded_tools_are_blocked_but_other_helpers_stay_allowed(self):
+        h = self.host
+        h.proof("start deploy", "teach")
+        self.ran("read_file", {"path": "/srv/app/config.yaml"}, {"content": "replicas: 5"}, "teach")
+        self.ran("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "teach")
+        saved = h.proof("save deny=write_file,place_hold", "teach")
+        self.assertIn("saved", saved.lower())
+        contract = json.loads((self.root / "contracts" / "deploy.json").read_text())
+        self.assertEqual(contract["procedure"]["deny"], ["write_file", "place_hold"])
+        self.assertIn("run started", h.proof("run deploy", "run").lower())
+        self.assertIn("Excluded tools (never call): write_file, place_hold.", h.guide("run"))
+        message = self.blocked(
+            "write_file", {"path": "/tmp/x", "content": "ok"}, {"bytes_written": 2}, "run"
+        )
+        self.assertIn("excluded by this procedure", message)
+        self.assertIn("terminal", message)
+        # An unrelated helper that is not explicitly excluded keeps the old
+        # non-interference behaviour; only declared exclusions are gated.
+        self.ran("todo", {"todos": [{"id": "1", "content": "deploy"}]}, {"todos": 1}, "run")
+        self.ran("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "run")
+        self.assertEqual(h._proof_run_state["runs"]["run"]["state"], "completed")

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Nested live-result bindings: a recorded action value that came from a scalar leaf inside a read result now stores its JSON path (`inventory_read.batches[0].batch_id`) and resolves that path from the run's fresh read. Top-level bindings keep their existing form; ambiguous equal leaves are refused.
+- Per-step guide delivery through the stock `transform_tool_result` hook. After a declared read or action, the plugin appends a compact current-step update with live values resolved; the hook is fail-open and session-scoped. Hosts or scripted providers that parse the raw target JSON still work because the result parser strips the plugin's own `[Proof Run]` suffix.
+- Bounded no-write retry: an action result or host metadata that explicitly attests `state_changed: false` reopens the same gated step (up to two retries), with corrective guidance. Missing or conflicting attestation still stops the run.
+- `/proof save ... deny=tool1,tool2` records excluded tools. The guide lists them, and the gate blocks them for the run's session; a denied tool cannot also be a read or action in the same procedure.
+- The `benchmarks/guided-value/` fulfilment-desk benchmark. The target enforces safety only; the checker enforces the desk's priority, best-fit/FEFO and hazmat-warehouse policy, so a wrong-but-valid choice commits and fails the final grade.
+
 ### Fixed
 
 - The guide states every step of the procedure, not only the current one. `pre_llm_call` fires once per user turn, so the previous text left later steps as tool names; a run now renders each step's tool and arguments, marks the current step `NOW`, and lists the reads to perform before each step in recorded order.
@@ -30,7 +38,7 @@
 
 ### Verification
 
-- At release-preparation commit `9de5f4e` (2026-11-16), 187 plugin behaviour tests, 10 benchmark tests, and offline replay of 39 responses across 8 trials passed. The suite has since grown to 232 tests: 227 plugin behaviour tests and 5 catalog-folder checks. The real-host verifier passed 25/25 probes with zero network attempts; the detailed receipt is `docs/host-verification-2026-11-16.json`.
+- At release-preparation commit `9de5f4e` (2026-11-16), 187 plugin behaviour tests, 10 benchmark tests, and offline replay of 39 responses across 8 trials passed. The suite has since grown to 233 tests: 228 plugin behaviour tests and 5 catalog-folder checks. The real-host verifier passed 25/25 probes with zero network attempts; the detailed receipt is `docs/host-verification-2026-11-16.json`.
 
 ## [0.3.0] - 2026-11-14
 
