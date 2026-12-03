@@ -4,9 +4,17 @@
 
 Proof Run records the checks and actions of a successful Hermes task, makes the procedure inspectable, and checks covered actions when you reuse it.
 
-**v0.3.2** · Hermes Agent plugin · MIT
+**v0.4.0** · Hermes Agent plugin · MIT
 
 [Watch or download the product overview (MP4)](https://github.com/raffieeey/hermes-proof-run/releases/download/v0.2.0/proof-run-overview.mp4)
+
+## What's new in v0.4.0
+
+- **Per-step guidance:** `transform_tool_result` appends the current step with live values after each declared read or action, so a follower gets a refreshed instruction instead of one guide per user turn. The hook is fail-open and session-scoped.
+- **Nested live bindings:** a recorded value from inside a read result (for example `inventory_read.batches[0].batch_id`) is stored as a path and resolved from the run's fresh read.
+- **Bounded no-write retry:** a result that explicitly attests `state_changed: false` reopens the same gated step, up to two retries, with corrective guidance. Missing or conflicting attestation still stops the run.
+- **Excluded tools:** `/proof save ... deny=tool1,tool2` records tools the procedure must never use; the guide lists them and the gate blocks them for the run's session.
+- **Guided-value benchmark:** a policy-transfer benchmark where the target accepts any valid business action and the checker enforces the desk's priority, best-fit/FEFO and hazmat-warehouse rules. The retained result is in [`benchmarks/guided-value/`](benchmarks/guided-value/README.md).
 
 ## What's new in v0.3.2
 
@@ -33,7 +41,7 @@ test "${#PLUGIN_SHA}" -eq 40
 hermes plugins install raffieeey/hermes-proof-run/proof-run --ref "$PLUGIN_SHA" --enable
 ```
 
-v0.3.2 is tagged and released. The previous release, v0.3.1, is also tagged (`6c491b2`). The [upstream Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/proof-run.yaml) still pins v0.1.0 at `36f3f4111b6d8cd5cf67d53eaf54e62148fcf3ca`, which predates these commands. The proposed update is in [docs/catalog-entry.yaml](docs/catalog-entry.yaml) and is not in the catalog yet.
+v0.4.0 is prepared from this tree; the release tag is created only after the retained guided-value result is reviewed. The previous releases, v0.3.2 and v0.3.1, are tagged. The [upstream Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/proof-run.yaml) still pins v0.1.0 at `36f3f4111b6d8cd5cf67d53eaf54e62148fcf3ca`, which predates these commands. The proposed update is in [docs/catalog-entry.yaml](docs/catalog-entry.yaml) and is not in the catalog yet.
 
 Publishing a release does not update an already-installed plugin or running gateway automatically. Workflow execution also needs the [supported host setup](docs/host-integration.md).
 
