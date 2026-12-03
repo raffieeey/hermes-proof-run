@@ -26,6 +26,7 @@
 ### Verification
 
 - 234 plugin tests pass: 229 behaviour tests and 5 catalog-folder checks. The real-host verifier passes 25/25 probes with zero network attempts on this tree. The guided-value benchmark and its retained record are described in `benchmarks/guided-value/README.md`; the full run result is recorded there after review.
+- The guided-value full run (12 templates, 5 matched runs per arm per task) passed **60/60 guided** and **37/60 unguided**: +38.3 points, +62.2% relative, 23 matched pairs only-guided and 0 only-unguided (McNemar p=2.38e-7), pooled Newcombe 95% +25.6 to +51.0, task-cluster bootstrap +16.7 to +61.7. 120/120 planned runs executed, 12/12 procedures saved, 13 teaching attempts (1 failed) counted, no provider error. Record: `benchmarks/guided-value/results-2026-12-03.json`. The claim is scoped to the full guided package on fixed templates; the 30-point threshold is met by the point estimate, not established as a lower bound.
 - The post-fix A/B run (12 tasks, three runs per arm, `deepseek-v4.1-flash` follower, `gpt-6-luna` teacher) put guided at 36/36 and unguided at 35/36 (+2.8 points, 95% interval -7.1 to +14.2), with 72/72 planned runs executed, 12/12 procedures saved, 15 teaching attempts (3 failed) counted, and no gate blocks. The set is at ceiling, so this does not demonstrate superiority. Record: `benchmarks/live-guided/results-2026-11-17-final.json`.
 
 ## [0.3.2] - 2026-11-17

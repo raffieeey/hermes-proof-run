@@ -287,6 +287,17 @@ In our first paired cloud tool-following pilot, the same models received identic
 
 All eight runs reserved the correct quantity. Most missed completions ran out of calls before the closing step. Guided runs used about 22% more reported tokens. See the [measured results, methodology and offline replay](benchmarks/cloud-following-pilot/README.md) for the full comparison. This separate cloud pilot does not change the workflow runner's built-in local Ollama backend.
 
+### Guided-value benchmark
+
+The v0.4.0 benchmark tests the full guided package against no procedure on twelve fixed fulfilment-desk templates. The target enforces safety only; the checker enforces the desk's priority, best-fit/FEFO, hazmat-warehouse and closing rules. Five matched instances per arm per task, `gpt-6-luna` teaching and `deepseek/deepseek-v4.1-flash-fast` following, 120/120 planned runs and 12/12 procedures saved:
+
+| Arm | n | Passed | Pass rate | 95% Wilson |
+|---|---:|---:|---:|---|
+| Guided | 60 | 60 | **100.0%** | 94.0 to 100.0 |
+| Unguided | 60 | 37 | **61.7%** | 49.0 to 72.9 |
+
+**Difference +38.3 points, +62.2% relative.** Twenty-three matched pairs passed only under guided and none passed only under unguided (McNemar p = 2.38e-7); the pooled Newcombe interval is +25.6 to +51.0 and a task-cluster bootstrap is +16.7 to +61.7. The guided arm had zero target rejections; the unguided failures were 14 `place_hold`, 7 out-of-order processing and 2 `update_request`. The 30-point threshold is met by the point estimate, not established as a lower bound. This is transfer across fresh IDs and values on fixed templates, not semantic policy discovery; the hand-authored exclusion list is part of the guided package. See the [full result, per-task counts, costs and claim ceiling](benchmarks/guided-value/README.md).
+
 ### Live guided-run check
 
 The retained results in [benchmarks/live-guided/results.json](benchmarks/live-guided/results.json) report a synthetic inventory task run with a real `AIAgent.run_conversation`: one `glm-5.3` teacher run, four `glm-5.3-flash` guided runs on a different request ID and SKU, and three unguided runs with the same follower. All seven follower runs are reported as complete with the stated readback and mutation checks.

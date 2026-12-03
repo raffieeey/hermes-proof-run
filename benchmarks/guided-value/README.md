@@ -19,7 +19,10 @@ The design deliberately separates two things:
 A wrong-but-valid reservation therefore succeeds at the target and fails the
 checker at the end. The unguided arm gets no corrective error for a policy
 mistake; the guided arm gets the demonstrated sequence, live values and a
-tool-boundary gate. This is the regime where a saved procedure should matter.
+tool-boundary gate. The target also records the successful action sequence, and
+the checker validates that the first action per request follows the desk's
+priority/tier order, so a prompt-order pass with the same final stock does not
+count. This is the regime where a saved procedure should matter.
 
 ## Task set
 
@@ -76,13 +79,62 @@ and costed.
 
 ## Result
 
-The retained result for the full run is in
-[`results-2026-12-03.json`](results-2026-12-03.json). It uses the `commandcode`
-route with `gpt-6-luna` teaching and
-`deepseek/deepseek-v4.1-flash-fast` following, five matched instances per arm
-per task. The exact pass counts, interval, per-task breakdown, token use, gate
-blocks, teaching attempts and raw traces are in that record. The headline is
-also summarized in the repository README after the run is reviewed.
+The retained full run is [`results-2026-12-03.json`](results-2026-12-03.json).
+It ran the twelve templates with five matched instances per arm per task
+(120 follower runs), `gpt-6-luna` teaching and
+`deepseek/deepseek-v4.1-flash-fast` following. Coverage is **120/120 planned
+runs**, with **12/12 procedures saved**, no missing task and no provider error.
+Teaching needed 13 attempts (one failed first attempt on
+`order-priority-tie`); every attempt is costed in the record.
+
+| Arm | n | Passed | Pass rate (95% Wilson) | Median calls | Median reported tokens |
+|---|---:|---:|---|---:|---:|
+| Guided | 60 | 60 | **100.0%** (94.0 to 100.0) | 6.5 | 32,089 |
+| Unguided | 60 | 37 | **61.7%** (49.0 to 72.9) | 6.0 | 28,161 |
+
+**Difference: +38.3 percentage points; relative improvement +62.2%.** Pooled
+Newcombe 95% interval +25.6 to +51.0; Fisher exact p = 1.74e-8. The matched
+design is stronger: 23 matched pairs passed only under guided, 0 passed only
+under unguided, 37 passed under both; McNemar exact p = 2.38e-7. A task-cluster
+bootstrap (resampling the twelve templates) gives a 95% interval of +16.7 to
++61.7 points, mean +38.6. The task-cluster interval is the honest one for a
+new-template claim; the 30-point threshold is met by the point estimate, not
+established as a lower bound.
+
+Per-task matched counts:
+
+| Task | Guided | Unguided |
+|---|---:|---:|
+| `seq-basic` | 5/5 | 5/5 |
+| `seq-two-skus` | 5/5 | 0/5 |
+| `close-terse` | 5/5 | 5/5 |
+| `order-small-first` | 5/5 | 0/5 |
+| `order-priority` | 5/5 | 5/5 |
+| `order-priority-tie` | 5/5 | 1/5 |
+| `hazmat-warehouse` | 5/5 | 2/5 |
+| `dist-hold` | 5/5 | 5/5 |
+| `dist-quantity` | 5/5 | 3/5 |
+| `dist-ignore` | 5/5 | 1/5 |
+| `pol-insufficient` | 5/5 | 5/5 |
+| `bat-fefo` | 5/5 | 5/5 |
+
+All 23 unguided failures have one of three signatures: **14 used
+`place_hold`**, **7 processed requests out of the desk order**, and **2 used
+`update_request`**. The guided arm had zero target rejections and zero gate
+blocks; the unguided arm had 50 target rejections across its 60 runs. Guided
+used 484 API calls and 2,815,786 reported tokens; unguided used 415 calls and
+1,927,049 tokens. Teaching added 104 calls and 345,423 tokens (13 attempts,
+12 saved), reported separately and not amortized. These are client-reported
+token totals including cached prompt tokens, not dollar costs.
+
+Reading: on these twelve fixed templates, the guided package converted 23
+otherwise-failing matched instances into passes and lost none. That is a strong
+result for the package (procedure + guide + gate + exclusions), not for a
+teacher demonstration without the gate, and not for semantic policy discovery
+in a reordered world: the templates keep the batch layout and request structure
+fixed so the demonstrated positional procedure transfers across fresh IDs and
+values. The exclusions are passed at save time by the benchmark author, not
+inferred from the trace. Those limits are part of the claim, not a footnote.
 
 ## Fairness and limits
 
@@ -95,15 +147,23 @@ alone gets the policy note.
 Not controlled or not claimed:
 
 - The teacher sees the policy and the unguided follower does not. The comparison
-  measures a taught procedure plus gate against no supplied policy, not against
-  the same rules written into the follower prompt. A policy-text-only arm is
-  still the missing control for separating "any procedural text" from
-  "demonstrated and gated procedure".
-- The task instances are synthetic variants in one domain. Runs cluster by
-  template, so the simple Wilson/Newcombe intervals in the record treat
-  observations as independent and understate uncertainty over new tasks. Read
-  the per-task matched view and a task-cluster bootstrap alongside the pooled
-  interval.
+  measures a taught procedure plus guide, gate and hand-authored exclusions
+  against no supplied policy, not against the same rules written into the
+  follower prompt. The `deny=place_hold,update_request,supplier_lookup` list is
+  supplied by the benchmark author at save time; it is not inferred from the
+  teacher trace. A policy-text-only arm and a demonstration-without-exclusions
+  arm are still the missing controls for separating "any procedural text" from
+  "the full guided package".
+- The task instances are synthetic variants in one domain and keep the batch
+  layout and request structure fixed, so the demonstrated positional procedure
+  can be replayed with fresh IDs and values. This is procedure transfer across
+  fresh data, not semantic policy discovery in a reordered world. A randomized
+  layout/branch variant is the next test.
+- Runs cluster by template. The retained record reports a matched McNemar exact
+  test (23 only-guided, 0 only-unguided) and a task-cluster bootstrap
+  (+16.7 to +61.7 points). The pooled Newcombe/Fisher values are descriptive
+  only; the task-cluster interval is the honest one for a new-template claim.
+  With only twelve templates, that interval is wide.
 - The target is in-memory and deterministic given an instance. Wall time
   includes provider latency but is not a cost measurement.
 - Teaching, review, token and latency costs are reported separately and are not

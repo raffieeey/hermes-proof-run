@@ -75,6 +75,11 @@ def _r(x: float) -> float:
     return round(x, 4)
 
 
+def _p(x: float) -> float:
+    """Keep tiny p-values visible instead of rounding them to zero."""
+    return float(f"{x:.3g}")
+
+
 def arm_summary(runs: list[dict]) -> dict:
     """Pass rate with Wilson 95% interval, plus calls, tokens and wall time."""
     n = len(runs)
@@ -105,7 +110,7 @@ def compare(guided: list[dict], unguided: list[dict]) -> dict:
     return {
         "difference": _r(diff),
         "newcombe95": [_r(low), _r(high)],
-        "fisher_exact_p": round(fisher_two_sided(g_pass, g_n - g_pass, u_pass, u_n - u_pass), 4),
+        "fisher_exact_p": _p(fisher_two_sided(g_pass, g_n - g_pass, u_pass, u_n - u_pass)),
     }
 
 
@@ -172,7 +177,7 @@ def paired_analysis(guided: list[dict], unguided: list[dict], *, iters: int = 10
         "only_guided": only_a,
         "only_unguided": only_b,
         "neither_passed": neither,
-        "mcnemar_exact_p": round(p_value, 4),
+        "mcnemar_exact_p": _p(p_value),
         "task_cluster_bootstrap": cluster,
         "by_task": by_task,
         "note": (
