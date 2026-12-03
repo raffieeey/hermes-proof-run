@@ -261,6 +261,27 @@ class BenchmarkContract(unittest.TestCase):
         self.assertTrue(out['ok'], out)
         self.assertEqual(T.check(T.TASKS_BY_ID['pol-insufficient'], world, target.snapshot()), (True, ''))
 
+    def test_paired_analysis_is_matched_and_clustered(self):
+        import ab_stats
+        guided = [
+            {'task': 'a', 'k': 0, 'passed': True},
+            {'task': 'a', 'k': 1, 'passed': True},
+            {'task': 'b', 'k': 0, 'passed': False},
+        ]
+        unguided = [
+            {'task': 'a', 'k': 0, 'passed': False},
+            {'task': 'a', 'k': 1, 'passed': True},
+            {'task': 'b', 'k': 0, 'passed': False},
+        ]
+        out = ab_stats.paired_analysis(guided, unguided)
+        self.assertEqual(out['matched_pairs'], 3)
+        self.assertEqual(out['both_passed'], 1)
+        self.assertEqual(out['only_guided'], 1)
+        self.assertEqual(out['only_unguided'], 0)
+        self.assertEqual(out['neither_passed'], 1)
+        self.assertIsNotNone(out['task_cluster_bootstrap'])
+        self.assertGreaterEqual(out['task_cluster_bootstrap']['low'], 0.0)
+
 
 class PluginIntegration(unittest.TestCase):
     def test_all_tasks_transfer_through_real_hooks(self):

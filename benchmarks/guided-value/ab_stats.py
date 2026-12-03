@@ -10,6 +10,7 @@ larger than the observed one.
 from __future__ import annotations
 
 import math
+import random
 import statistics
 
 Z95 = 1.959963984540054
@@ -105,6 +106,79 @@ def compare(guided: list[dict], unguided: list[dict]) -> dict:
         "difference": _r(diff),
         "newcombe95": [_r(low), _r(high)],
         "fisher_exact_p": round(fisher_two_sided(g_pass, g_n - g_pass, u_pass, u_n - u_pass), 4),
+    }
+
+
+def paired_analysis(guided: list[dict], unguided: list[dict], *, iters: int = 10000, seed: int = 7) -> dict:
+    """Matched-pair and task-cluster analysis for a clustered A/B design.
+
+    Runs at the same ``(task, k)`` share an instance; runs of one template share
+    a taught procedure. The independent-proportion interval is descriptive only.
+    The McNemar exact test uses the matched pairs; the bootstrap resamples whole
+    task templates and is the interval to quote for a new-task claim.
+    """
+    a = {(r["task"], r.get("k")): bool(r["passed"]) for r in guided}
+    b = {(r["task"], r.get("k")): bool(r["passed"]) for r in unguided}
+    keys = sorted(set(a) & set(b))
+    both = only_a = only_b = neither = 0
+    for key in keys:
+        pa, pb = a[key], b[key]
+        both += pa and pb
+        only_a += pa and not pb
+        only_b += pb and not pa
+        neither += not pa and not pb
+    n_discordant = only_a + only_b
+    if n_discordant == 0:
+        p_value = 1.0
+    else:
+        k = min(only_a, only_b)
+        p_value = min(1.0, 2 * sum(math.comb(n_discordant, i) for i in range(k + 1)) / (2 ** n_discordant))
+    by_task: dict[str, dict[str, int]] = {}
+    for task in sorted({r["task"] for r in guided} | {r["task"] for r in unguided}):
+        gr = [r for r in guided if r["task"] == task]
+        ur = [r for r in unguided if r["task"] == task]
+        by_task[task] = {
+            "guided_passed": sum(1 for r in gr if r["passed"]),
+            "guided_runs": len(gr),
+            "unguided_passed": sum(1 for r in ur if r["passed"]),
+            "unguided_runs": len(ur),
+        }
+    tasks = sorted(by_task)
+    rng = random.Random(seed)
+    diffs = []
+    if tasks:
+        for _ in range(iters):
+            sample = [rng.choice(tasks) for _ in tasks]
+            gp = gn = up = un = 0
+            for task in sample:
+                gp += by_task[task]["guided_passed"]
+                gn += by_task[task]["guided_runs"]
+                up += by_task[task]["unguided_passed"]
+                un += by_task[task]["unguided_runs"]
+            if gn and un:
+                diffs.append(gp / gn - up / un)
+    diffs.sort()
+    cluster = None
+    if diffs:
+        cluster = {
+            "low": round(diffs[int(0.025 * len(diffs))], 4),
+            "high": round(diffs[int(0.975 * len(diffs)) - 1], 4),
+            "mean": round(statistics.fmean(diffs), 4),
+            "iterations": iters,
+        }
+    return {
+        "matched_pairs": len(keys),
+        "both_passed": both,
+        "only_guided": only_a,
+        "only_unguided": only_b,
+        "neither_passed": neither,
+        "mcnemar_exact_p": round(p_value, 4),
+        "task_cluster_bootstrap": cluster,
+        "by_task": by_task,
+        "note": (
+            "mcnemar_exact_p and task_cluster_bootstrap are the paired/clustered "
+            "analysis; the pooled Newcombe/Fisher values are descriptive only."
+        ),
     }
 
 

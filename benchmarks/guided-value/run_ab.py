@@ -512,6 +512,7 @@ def summarize(teaching: list[dict], runs: list[dict]) -> dict:
     summary: dict = {
         "arms": {arm: ab_stats.arm_summary(by_arm[arm]) for arm in ARMS},
         "comparison": ab_stats.compare(by_arm["guided"], by_arm["unguided"]),
+        "paired": ab_stats.paired_analysis(by_arm["guided"], by_arm["unguided"]),
         "reading": ab_stats.reading(by_arm["guided"], by_arm["unguided"]),
         "by_band": {},
         "by_task": {},
