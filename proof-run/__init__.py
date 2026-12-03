@@ -54,7 +54,7 @@ def _sid(session_id):
 
 
 def _metadata(kwargs):
-    return {k: kwargs.get(k) for k in ("status", "error_type", "error_message")}
+    return {k: kwargs.get(k) for k in ("status", "error_type", "error_message", "state_changed")}
 
 
 def _block(message):
@@ -673,6 +673,36 @@ def _on_pre_llm_call(ctx, **kwargs):
     return {"context": text} if text else None
 
 
+def _on_transform_tool_result(ctx, tool_name, args, result, **kwargs):
+    """Append session-local current-step guidance; never alter a failed hook result."""
+    try:
+        session = kwargs.get("session_id")
+        if not isinstance(session, str) or not session or not isinstance(result, str):
+            return None
+        state = _state(ctx)
+        with state["lock"]:
+            run = state["runs"].get(session)
+            if not isinstance(run, dict) or run.get("state") != "running":
+                return None
+            guided.validate_run(run)
+            plan = run["plan"]
+            if tool_name not in plan["tools"] and tool_name not in plan.get("read_tools", []):
+                return None
+            step = plan["steps"][run["index"]]
+            resolved, missing = guided.live_bindings_mod.resolve_dynamic(step["args"], run.get("reads") or {})
+            shown = resolved if not missing else guided.display_resolved(step["args"], run.get("reads") or {})
+            lines = [f"Step {run['index'] + 1} of {len(plan['steps'])}: call {step['tool']} with arguments {guided._json(shown)}."]
+            if missing:
+                lines.append("First perform the declared reads for: " + ", ".join(sorted(set(missing))) + ".")
+            if run.get("retries", 0):
+                lines.append("The target attested no write: correct the arguments and retry this same step; the gate still requires an exact match.")
+            else:
+                lines.append("Follow this step exactly; if it fails, stop unless a no-write retry is explicitly allowed.")
+            return result + "\n\n[Proof Run]\n" + "\n".join(lines)
+    except Exception:
+        return None
+
+
 def _on_session_finalize(ctx, session_id=None, **kwargs):
     state = _state(ctx)
     session = _sid(session_id)
@@ -1073,6 +1103,7 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", lambda **kw: _on_pre_tool_call(ctx, **kw))
     ctx.register_hook("post_tool_call", lambda **kw: _on_post_tool_call(ctx, **kw))
     ctx.register_hook("pre_llm_call", lambda **kw: _on_pre_llm_call(ctx, **kw))
+    ctx.register_hook("transform_tool_result", lambda **kw: _on_transform_tool_result(ctx, **kw))
     ctx.register_hook(
         "on_session_finalize", lambda **kw: _on_session_finalize(ctx, **kw)
     )

@@ -50,26 +50,26 @@ def _candidates(step: dict) -> list[dict]:
     for predicate in step.get("preconditions") or []:
         if predicate.get("tool") not in READ_ONLY_TOOLS or predicate.get("op") == "sha256==":
             continue
-        value = predicate.get("value")
-        if isinstance(value, (dict, list)) or value is None:
-            continue
-        if isinstance(value, str) and len(value) < MIN_STRING:
-            continue
-        key = (
-            predicate["tool"],
-            json.dumps(predicate.get("args_match") or {}, sort_keys=True, default=str),
-            predicate["field"],
-            type(value).__name__,
-            repr(value),
-        )
-        order += 1
-        seen[key] = {
-            "tool": predicate["tool"],
-            "args": copy.deepcopy(predicate.get("args_match") or {}),
-            "field": predicate["field"],
-            "recorded": copy.deepcopy(value),
-            "order": order,
-        }
+        for suffix, value in _walk(predicate.get("value")):
+            if type(value) not in (str, int, float, bool):
+                continue
+            if isinstance(value, str) and len(value) < MIN_STRING and not suffix:
+                continue
+            path = [predicate["field"], *suffix]
+            key = (
+                predicate["tool"],
+                json.dumps(predicate.get("args_match") or {}, sort_keys=True, default=str),
+                tuple(path), type(value).__name__, repr(value),
+            )
+            order += 1
+            seen[key] = {
+                "tool": predicate["tool"],
+                "args": copy.deepcopy(predicate.get("args_match") or {}),
+                "field": predicate["field"],
+                **({"path": path} if suffix else {}),
+                "recorded": copy.deepcopy(value),
+                "order": order,
+            }
     return list(seen.values())
 
 
@@ -79,11 +79,18 @@ def _slot(candidate: dict) -> dict:
         "tool": candidate["tool"],
         "args": copy.deepcopy(candidate["args"]),
         "field": candidate["field"],
+        **({"path": copy.deepcopy(candidate["path"])} if "path" in candidate else {}),
     }
 
 
+def _leaf_field(candidate):
+    path = candidate.get("path") or []
+    return path[-1] if path and isinstance(path[-1], str) else candidate.get("field")
+
+
 def _eligible(candidate: dict, key: str | None) -> bool:
-    return key == candidate.get("field") or bool(_VOLATILE.search(str(candidate.get("field", ""))))
+    field = _leaf_field(candidate)
+    return key == field or bool(_VOLATILE.search(str(field or "")))
 
 
 def _unique(candidates: list[dict]) -> list[dict]:
@@ -94,11 +101,23 @@ def _unique(candidates: list[dict]) -> list[dict]:
             candidate["tool"],
             json.dumps(candidate.get("args") or {}, sort_keys=True, default=str),
             candidate["field"],
+            tuple(candidate.get("path") or [candidate["field"]]),
             type(candidate["recorded"]).__name__,
             repr(candidate["recorded"]),
         )
         seen[key] = candidate
     return list(seen.values())
+
+
+def _refuse_duplicate_leaves(candidates):
+    groups = {}
+    for candidate in candidates:
+        if "path" not in candidate:
+            continue
+        identity = (candidate["tool"], json.dumps(candidate["args"], sort_keys=True), candidate["field"])
+        groups.setdefault(identity, set()).add(tuple(candidate["path"]))
+    if any(len(paths) > 1 for paths in groups.values()):
+        raise BindingError("equal values occur in multiple nested read leaves; review the procedure")
 
 
 def _prefer_field(candidates: list[dict], key: str | None) -> list[dict]:
@@ -109,12 +128,12 @@ def _prefer_field(candidates: list[dict], key: str | None) -> list[dict]:
     """
     if key is None:
         return candidates
-    exact = [c for c in candidates if c.get("field") == key]
+    exact = [c for c in candidates if _leaf_field(c) == key]
     if exact:
         return exact
     wanted = set(str(key).lower().split("_"))
     scored = [
-        (len(wanted & set(str(c.get("field", "")).lower().split("_"))), c)
+        (len(wanted & set(str(_leaf_field(c) or "").lower().split("_"))), c)
         for c in candidates
     ]
     best = max((score for score, _c in scored), default=0)
@@ -153,6 +172,7 @@ def _bind_value(value, candidates: list[dict], used: list[dict], key: str | None
         strings = [
             c for c in candidates
             if isinstance(c["recorded"], str) and c["recorded"] in value and _eligible(c, key)
+            and (len(c["recorded"]) >= MIN_STRING or (value == c["recorded"] and key == _leaf_field(c)))
         ]
         if not strings:
             return value
@@ -163,6 +183,7 @@ def _bind_value(value, candidates: list[dict], used: list[dict], key: str | None
             grouped.setdefault(candidate["recorded"], []).append(candidate)
         by_value: dict[str, dict] = {}
         for recorded, group in grouped.items():
+            _refuse_duplicate_leaves(group)
             # Field-name agreement first: ``expected_version`` belongs to the
             # stock read, not to a request lookup that also returned the value.
             pool = _prefer_field(group, key)
@@ -224,6 +245,7 @@ def _bind_scalar(value, matches: list[dict], used: list[dict], key: str | None, 
     """Bind one scalar to exactly one read field, or refuse an ambiguous map."""
     if not matches:
         return value
+    _refuse_duplicate_leaves(matches)
     unique = _unique(_disambiguate(_prefer_field(matches, key), siblings))
     if len(unique) == 1:
         used.append(unique[0])
@@ -243,12 +265,26 @@ def bind_step(step: dict) -> tuple[dict, list[dict]]:
     unique = []
     seen = set()
     for candidate in used:
-        key = (candidate["tool"], candidate["field"], repr(candidate["recorded"]))
+        key = (candidate["tool"], json.dumps(candidate["args"], sort_keys=True),
+               tuple(candidate.get("path") or [candidate["field"]]), repr(candidate["recorded"]))
         if key in seen:
             continue
         seen.add(key)
         unique.append(candidate)
     return template, unique
+
+
+def valid_path(marker):
+    path = marker.get("path", [marker.get("field")])
+    return (isinstance(path, list) and bool(path) and path[0] == marker.get("field")
+            and all(isinstance(part, str) or (type(part) is int and part >= 0) for part in path))
+
+
+def marker_name(marker):
+    text = str(marker.get("tool"))
+    for part in marker.get("path") or [marker.get("field")]:
+        text += f"[{part}]" if type(part) is int else f".{part}"
+    return text
 
 
 def _lookup_marker(marker: dict, reads: dict):
@@ -265,12 +301,18 @@ def _lookup_marker(marker: dict, reads: dict):
     observed = read.get("observed_at")
     if not isinstance(observed, (int, float)) or time.monotonic() - observed > MAX_READ_AGE:
         return None, False, f"the {tool} read is older than {MAX_READ_AGE:g} seconds"
-    result = read.get("result")
-    if not isinstance(result, dict) or field not in result:
-        return None, False, f"the {tool} read has no field {field!r}"
-    value = result[field]
-    if isinstance(value, (dict, list)):
-        return None, False, f"the live field {tool}.{field} is not a scalar"
+    value = read.get("result")
+    if not valid_path(marker):
+        return None, False, "the live slot path is invalid"
+    for part in marker.get("path", [field]):
+        if isinstance(value, dict) and isinstance(part, str) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and type(part) is int and 0 <= part < len(value):
+            value = value[part]
+        else:
+            return None, False, f"the live field {marker_name(marker)} is missing"
+    if type(value) not in (str, int, float, bool):
+        return None, False, f"the live field {marker_name(marker)} is not a scalar"
     return copy.deepcopy(value), True, ""
 
 
@@ -284,7 +326,7 @@ def resolve_dynamic(value, reads: dict):
             if marker == _DYNAMIC:
                 resolved, ok, _reason = _lookup_marker(node, reads)
                 if not ok:
-                    missing.append(f"{node.get('tool')}.{node.get('field')}")
+                    missing.append(marker_name(node))
                     return node
                 return resolved
             if marker == "concat":
@@ -312,13 +354,14 @@ def marker_reads(template, inputs: dict | None = None) -> list[dict]:
     def walk(node):
         if isinstance(node, dict):
             if node.get("$proof") == _DYNAMIC and isinstance(node.get("tool"), str):
-                key = (node.get("tool"), repr(node.get("args")), node.get("field"))
+                key = (node.get("tool"), repr(node.get("args")), repr(node.get("path") or [node.get("field")]))
                 if key not in seen:
                     seen.add(key)
                     found.append({
                         "tool": node["tool"],
                         "args": copy.deepcopy(node.get("args") or {}),
                         "field": node.get("field"),
+                        **({"path": copy.deepcopy(node["path"])} if "path" in node else {}),
                     })
                 return
             for item in node.values():

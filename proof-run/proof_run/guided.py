@@ -28,6 +28,7 @@ from .core import (
 from . import bindings as live_bindings_mod
 
 MAX_BLOCKS = 5
+MAX_RETRIES = 2
 FACT_MAX_AGE = live_bindings_mod.MAX_READ_AGE
 PROCEDURE_SCHEMA = 1
 
@@ -187,6 +188,10 @@ def _template(value, slots):
     if isinstance(value, list):
         return [_template(item, slots) for item in value]
     if isinstance(value, dict):
+        if value.get(_MARKER) == "live_result":
+            out = copy.deepcopy(value)
+            out["args"] = _template(value.get("args") or {}, slots)
+            return out
         return {key: _template(item, slots) for key, item in value.items()}
     if type(value) is bool:
         return value
@@ -232,7 +237,7 @@ def display(template):
     if isinstance(template, dict):
         marker = template.get(_MARKER)
         if marker == "live_result":
-            return "{{fresh " + str(template.get("tool")) + "." + str(template.get("field")) + "}}"
+            return "{{fresh " + live_bindings_mod.marker_name(template) + "}}"
         if marker == "input":
             return "{{" + str(template["name"]) + "}}"
         if marker == "concat":
@@ -243,6 +248,21 @@ def display(template):
         return {key: display(item) for key, item in template.items()}
     if isinstance(template, list):
         return [display(item) for item in template]
+    return template
+
+
+def display_resolved(template, reads):
+    """Render each available live value while leaving missing slots readable."""
+    if isinstance(template, dict):
+        marker = template.get(_MARKER)
+        if marker == "live_result":
+            value, missing = live_bindings_mod.resolve_dynamic(template, reads)
+            return display(template) if missing else value
+        if marker == "concat":
+            return "".join(str(display_resolved(part, reads)) for part in template.get("parts") or [])
+        return {key: display_resolved(item, reads) for key, item in template.items()}
+    if isinstance(template, list):
+        return [display_resolved(item, reads) for item in template]
     return template
 
 
@@ -409,6 +429,7 @@ def build_procedure(snapshot: dict, pairs) -> dict:
                         "tool": b["tool"],
                         "args": _template(b["args"], slots),
                         "field": b["field"],
+                        **({"path": copy.deepcopy(b["path"])} if "path" in b else {}),
                     }
                     for b in used
                 ],
@@ -459,8 +480,9 @@ def _validate_template_json(value, names: frozenset[str], depth: int = 0) -> Non
     marker = value.get(_MARKER)
     if marker is not None:
         if marker == "live_result":
-            if not isinstance(value.get("field"), str) or not isinstance(value.get("tool"), str) or not isinstance(value.get("args"), dict):
+            if not isinstance(value.get("field"), str) or not isinstance(value.get("tool"), str) or not isinstance(value.get("args"), dict) or not live_bindings_mod.valid_path(value):
                 raise GuidedError("the procedure live-result slot is invalid")
+            _validate_template_json(value["args"], names, depth + 1)
             return
         if marker == "input":
             if value.get("name") not in names:
@@ -513,6 +535,15 @@ def validate_procedure(procedure) -> dict:
             raise
         except (TypeError, ValueError, RecursionError):
             raise GuidedError(f"the procedure step {step['tool']!r} has invalid action arguments") from None
+        bindings = step.get("live_bindings", [])
+        if not isinstance(bindings, list):
+            raise GuidedError("the procedure contains invalid live bindings")
+        for binding in bindings:
+            if (not isinstance(binding, dict) or not isinstance(binding.get("tool"), str)
+                    or not isinstance(binding.get("field"), str) or not isinstance(binding.get("args"), dict)
+                    or not live_bindings_mod.valid_path(binding)):
+                raise GuidedError("the procedure contains an invalid live binding")
+            _validate_template_json(binding["args"], frozenset(names))
         if not isinstance(step.get("reads"), list):
             raise GuidedError(f"the procedure step {step['tool']!r} has invalid reads")
         for read in step["reads"]:
@@ -565,6 +596,7 @@ def _coerce(name: str, text: str, kind: str):
 
 def compile_plan(procedure: dict, values: dict) -> dict:
     """Bind inputs and render every step; raises GuidedError before anything runs."""
+    validate_procedure(procedure)
     inputs = procedure.get("inputs") or []
     names = [item["name"] for item in inputs]
     for name in values:
@@ -595,6 +627,7 @@ def compile_plan(procedure: dict, values: dict) -> dict:
                 "tool": binding["tool"],
                 "args": render(binding.get("args") or {}, bound),
                 "field": binding["field"],
+                **({"path": copy.deepcopy(binding["path"])} if "path" in binding else {}),
                 "arg_path": binding.get("arg_path") or [],
             })
         for read in step.get("reads") or []:
@@ -615,10 +648,15 @@ def compile_plan(procedure: dict, values: dict) -> dict:
         steps.append(entry)
     if not steps:
         raise GuidedError("the procedure has no recorded action step")
+    action_tools = {step["tool"] for step in steps}
+    read_tools = {read["tool"] for step in steps for read in step["reads"]}
+    if action_tools & read_tools:
+        raise GuidedError("a procedure tool cannot be both an action and a read")
     return {
         "inputs": bound,
         "steps": steps,
-        "tools": sorted({step["tool"] for step in steps}),
+        "tools": sorted(action_tools),
+        "read_tools": sorted(read_tools),
     }
 
 
@@ -721,6 +759,8 @@ def evaluate_call(
     if completed:
         return None
     plan = run["plan"]
+    if tool_name in plan.get("read_tools", []) and tool_name not in plan["tools"]:
+        return None
     if tool_name not in plan["tools"]:
         return None
     total = step_count(run)
@@ -805,7 +845,8 @@ def note_result(
         return None
     if run.get("state") == "completed":
         return None
-    if tool_name in READ_ONLY_TOOLS:
+    plan = run.get("plan") or {}
+    if tool_name in READ_ONLY_TOOLS or (tool_name in plan.get("read_tools", []) and tool_name not in plan.get("tools", [])):
         try:
             key = fact_key(tool_name, args)
         except (ContractError, TypeError, ValueError):
@@ -830,11 +871,29 @@ def note_result(
     if _canonical(args) != _canonical(pending.get("args") or {}):
         return None
     run["pending"] = None
-    run["reads"].clear()
     if _is_error_result(result, **metadata):
+        parsed = _parse_result(result)
+        # This is an assertion by the target/adapter, not independent proof.
+        details = parsed.get("metadata") if isinstance(parsed, dict) else None
+        claims = [metadata.get("state_changed")]
+        if isinstance(metadata.get("metadata"), dict):
+            claims.append(metadata["metadata"].get("state_changed"))
+        if isinstance(parsed, dict):
+            claims.append(parsed.get("state_changed"))
+        if isinstance(details, dict):
+            claims.append(details.get("state_changed"))
+        no_write = any(claim is False for claim in claims) and all(
+            claim is None or claim is False for claim in claims
+        )
+        if no_write and run.get("retries", 0) < MAX_RETRIES:
+            run["retries"] = run.get("retries", 0) + 1
+            return "retry"
+        run["reads"].clear()
         run["state"] = "stopped"
         return "failed"
+    run["reads"].clear()
     run["index"] = pending["index"] + 1
+    run["retries"] = 0
     run["blocks"] = 0
     if run["index"] >= step_count(run):
         run["state"] = "completed"
@@ -864,8 +923,8 @@ def guide_text(run: dict) -> str:
         "Procedure, in order. Perform each step's reads in the order shown, "
         "immediately before that step; a value read before a later read may be "
         "stale. A step marked NOW is the next one to perform: after it succeeds, "
-        "continue with the next step even though this text still says NOW, "
-        "because it is refreshed only on the next user turn.",
+        "continue with the next step. Tool-result updates may refresh this guide; "
+        "if unavailable, follow the remaining steps in order.",
     ]
     for position, item in enumerate(plan["steps"]):
         if position < index:
@@ -877,7 +936,7 @@ def guide_text(run: dict) -> str:
         resolved, missing = live_bindings_mod.resolve_dynamic(
             item.get("args") or {}, run.get("reads") or {}
         )
-        shown = resolved if not missing else display(item.get("args") or {})
+        shown = resolved if not missing else display_resolved(item.get("args") or {}, run.get("reads") or {})
         lines.append(
             f"{position + 1}. [{mark}] call {item['tool']} with arguments {_json(shown)}"
         )
@@ -888,7 +947,7 @@ def guide_text(run: dict) -> str:
             )
         required = live_bindings_mod.marker_reads(item.get("args") or {})
         if required:
-            names = ", ".join(f"{entry['tool']}.{entry['field']}" for entry in required)
+            names = ", ".join(live_bindings_mod.marker_name(entry) for entry in required)
             lines.append(f"   fresh values required: {names}")
         for pin in item.get("pinned") or []:
             lines.append(
@@ -900,7 +959,7 @@ def guide_text(run: dict) -> str:
     resolved, missing = live_bindings_mod.resolve_dynamic(
         step.get("args") or {}, run.get("reads") or {}
     )
-    shown = resolved if not missing else display(step.get("args") or {})
+    shown = resolved if not missing else display_resolved(step.get("args") or {}, run.get("reads") or {})
     if missing:
         lines.append(
             "Required before this action: perform the reads listed above and use "
@@ -909,8 +968,11 @@ def guide_text(run: dict) -> str:
     lines.append(f"Next: call {step['tool']} with arguments {_json(shown)}.")
     lines.append(
         "Follow these steps exactly. Do not improvise with this procedure's tools "
-        f"({', '.join(plan['tools'])}). If a step is blocked or fails, stop and report it."
+        f"({', '.join(plan['tools'])}). If a step is blocked or fails, stop and report it "
+        "unless the result explicitly attests no write and this guide permits a retry."
     )
+    if run.get("retries", 0):
+        lines.append("The target attested no write. Correct the arguments using the guide and retry the same step; the gate still requires an exact match.")
     if run.get("pending"):
         lines.append(
             f"Step {index + 1} is still running; wait for its result before "
