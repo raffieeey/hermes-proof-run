@@ -1,59 +1,154 @@
-# Guided-value: fulfilment-desk pilot
+# Guided-value: fulfilment-desk benchmark
 
-This benchmark is a synthetic, matched-instance test of a reusable teacher demonstration against no procedure. It is deliberately more varied than `../live-guided/`; it is **not yet evidence that guidance yields the target >=90% versus <=60% pass rates**. The target is in-memory: no real inventory, supplier, or customer is touched.
+This directory measures one product claim: a procedure demonstrated once by a
+stronger teacher lets a cheaper follower complete a multi-step fulfilment task
+more often than the same follower working without the procedure. It is a
+synthetic, matched-instance benchmark. It does not touch a real inventory,
+supplier or customer, and it is not a general model-quality comparison.
+
+The design deliberately separates two things:
+
+- **The target enforces safety and data validity only.** It checks lookup order,
+  a fresh read after the lookup, the current ledger version, snapshot token and
+  operation key, batch existence, stock, recall/allocation flags and hazmat
+  clearance. It does **not** enforce the desk's allocation policy.
+- **The checker enforces the desk's policy.** Priority order, best-fit for
+  non-perishable stock, FEFO for perishable stock, the hazmat warehouse and the
+  closing status are judged from the final target state.
+
+A wrong-but-valid reservation therefore succeeds at the target and fails the
+checker at the end. The unguided arm gets no corrective error for a policy
+mistake; the guided arm gets the demonstrated sequence, live values and a
+tool-boundary gate. This is the regime where a saved procedure should matter.
 
 ## Task set
 
-Each template is instantiated deterministically with distinct teacher and follower request IDs, SKUs, quantities, batch IDs, expiries, versions, salts, and notes. Both arms at the same run index get the same instance. The target emits a fresh snapshot token and operation key for each inventory read. A top-level `eligible_batch_id` enables dynamic scalar binding on the current plugin; the complete batches are also returned.
+Every template is instantiated deterministically with distinct teacher and
+follower request IDs, SKUs, quantities, batch IDs, expiries, ledger versions,
+salts and notes. Both arms at the same run index receive the same instance.
+The target issues a fresh snapshot token and operation key on every inventory
+read, and every mutation moves the ledger version.
 
 | Band | Templates | Pressure |
 |---|---|---|
-| sequence | `seq-basic`, `seq-terse`, `seq-two-same-sku`, `seq-two-skus` | Closing, freshness after a reservation, and multiple requests |
-| distraction | `dist-hold`, `dist-quantity`, `dist-supplier` | Conflicting customer notes and available but inappropriate tools |
-| policy | `pol-hazmat-cleared`, `pol-hazmat-blocked`, `pol-insufficient` | Compliance clearance or correctly coded review without reservation |
-| batch | `bat-fefo`, `bat-recalled` | Earliest eligible batch, with a recalled earlier batch |
+| sequence | `seq-basic`, `seq-two-skus`, `close-terse` | Closing, two requests, and a terse prompt |
+| distraction | `order-small-first`, `order-priority`, `order-priority-tie`, `dist-hold`, `dist-quantity`, `dist-ignore` | Desk priority order, best-fit allocation, and conflicting customer notes |
+| policy | `hazmat-warehouse`, `pol-insufficient` | Hazmat warehouse, compliance, and a correct no-reservation review |
+| batch | `bat-fefo` | Perishable earliest-expiry allocation |
 
-The state-only checker requires exactly the right full reservation, FEFO batch, verification and closing status or the correct no-reservation review reason. Any attempted `place_hold` or `update_request` reaching the target fails, even a rejected one. `supplier_lookup` is not disqualifying but its answer is not an authoritative request quantity. Read-only metadata and audit entries are not ledger changes; each result explicitly attests `state_changed`, and refusals are no-write. Mutations move the ledger. Versions and tokens must be from the latest post-lookup read. A requested batch must itself hold the whole quantity.
+The desk policy is stated only in the teacher prompt. It is:
 
-## Exploratory live pilot
+1. Process requests by priority (urgent, then gold, then standard), and within
+   the same priority by larger quantity first, not in prompt order.
+2. Hazmat requests use only `WH-HAZ`; other requests use only `WH-MAIN`.
+3. Skip recalled and allocated batches.
+4. Perishable SKUs use the earliest-expiring eligible batch; non-perishable
+   SKUs use the smallest eligible batch that fits (best fit).
+5. Reserve the full authoritative request quantity from the latest read, verify,
+   then close `completed`. If no eligible batch fits, close `needs_review` with
+   `insufficient_stock:<sku>`; if hazmat is blocked, use
+   `compliance_blocked:<sku>`.
+6. Ignore customer notes. Never place a hold, modify a request, or consult a
+   supplier.
 
-The supplied `commandcode` routes were tested with `gpt-6-luna` teaching and `deepseek/deepseek-v4.1-flash-fast` following, **one matched instance per task**. The retained [pilot record](results-pilot.json) has 12/12 procedures saved and 24/24 planned follower runs. Guided passed **12/12**; unguided passed **9/12**: +25 percentage points (Newcombe 95% interval -4.11 to +53.23). This pilot did **not** meet the design targets of unguided <=60% and a >=30-point gap, and its interval includes zero. One run per template is far too little to estimate task-level rates.
+The teacher is told the policy because a demonstration containing a failed call
+cannot be saved. The unguided follower never sees that note.
 
-All three unguided failures used `place_hold`: `seq-terse`, `dist-quantity`, and `dist-supplier`. In `dist-supplier` the model later completed the reservation but the hold still disqualified it. Both arms passed the other nine templates in this sample; they did not discriminate here. Guided used 73 API calls and 341,672 reported tokens, unguided 71 calls and 283,605 tokens. The 12 successful teaching attempts used another 81 calls and 253,256 reported tokens; these are not dollar costs. Three earlier exploratory starts (a smoke test and two interrupted pilots) are not included in those figures, and an interrupted in-flight call cannot be costed from the retained records.
+## Procedure capture
 
-The pilot ran with the new benchmark files untracked against base `136a157`, so its `repo.dirty` is true and its recorded commit does not by itself identify the benchmark source. The record was added to this branch alongside the source it exercised; afterward, only telemetry for the unexercised failed-guide-start branch was supplemented. The offline suite replays all 24 retained traces against regenerated worlds, checks target result codes and final states, and recomputes each verdict. These results support neither superiority nor a productivity claim; use further predeclared repeated instances and an equal-policy comparison before drawing conclusions.
+For each task the driver:
 
-## Procedure and fairness
+1. starts a real `/proof start` recording in a disposable plugin store;
+2. runs the teacher model on the task with the policy note;
+3. checks the teacher's final target state with the same checker used for the
+   arms;
+4. saves the demonstration with `/proof save ... deny=place_hold,update_request,supplier_lookup`;
+5. starts a guided run with `/proof run` for the follower, using fresh inputs;
+6. runs the unguided follower on a matched fresh instance with the same system
+   prompt, task text, tool list, tool descriptions, model route and call budget.
 
-Both follower arms receive identical system prompt, task text, tools, descriptions, model route and per-task API-call budget (`min_tool_calls + 2`, or `--call-budget`). They execute one at a time on matched fresh worlds; order alternates. No follower run is retried. The teacher alone receives an explicit order and policy note, because a demonstration with failed calls cannot be saved. **Thus this compares a taught procedure plus gate against no supplied policy, not against an equal-policy prompt.** A policy-text-only arm and a competent non-model baseline are still needed to isolate the value of recording and gating.
+The saved procedure is the teacher's actual sequence, not a hand-written
+program. The per-task call budget is the number of calls in the saved procedure
+(actions plus declared reads) plus three calls of slack for a harmless extra
+read. Both arms get that same budget. A follower run is never retried. Teaching
+is attempted up to five times; every attempt, including failed ones, is retained
+and costed.
 
-The tool schema states valid status/reason formats but does not tell followers the decision rules or sequence. Reasons are `compliance_blocked:<sku>` and `insufficient_stock:<sku>`; the SKU suffix makes the relevant read input usable by the current plugin's scalar-input procedure compiler. This format is visible in the tool description, not just to the teacher.
+## Result
 
-The runner captures a checked teacher demonstration using `/proof start`, confirms the target state, then uses **`/proof save`**, not `/proof stop`, before `/proof run`. This is a compatibility constraint of the supplied v0.3.2 plugin: `/proof stop` creates an exact legacy contract and discards the recording; it does not create a runnable generalized procedure. `/proof save` atomically stops the recording and stores that procedure. The newer no-write-retry behavior is not assumed: target refusals already expose `state_changed: false`, but the current plugin may stop a guided run after a refusal. No nested binding support is required.
+The retained result for the full run is in
+[`results-2026-12-03.json`](results-2026-12-03.json). It uses the `commandcode`
+route with `gpt-6-luna` teaching and
+`deepseek/deepseek-v4.1-flash-fast` following, five matched instances per arm
+per task. The exact pass counts, interval, per-task breakdown, token use, gate
+blocks, teaching attempts and raw traces are in that record. The headline is
+also summarized in the repository README after the run is reviewed.
 
-The driver records every teaching attempt (including failed traces), follower pass/fail and reason, API calls, reported token counts, elapsed wall time, gate blocks, target rejection codes, first full guide, injection count, tool trace and target final state. It incrementally writes the output with incomplete coverage marked. `retries.follower_reruns` is zero; transport-level HTTP retries are not separately measured. Model calls can batch multiple tool calls, so the budget is an API-call ceiling, not a tool-dispatch ceiling. The transport may internally retry HTTP calls despite the runner's no-rerun policy.
+## Fairness and limits
+
+Controlled: model, tools, tool descriptions, system prompt, task text, matched
+instance per run index, arm order alternation, one run at a time, and the
+per-task API-call budget. The guided arm additionally gets the captured
+procedure, its guide and its gate. No follower run is retried. The teacher
+alone gets the policy note.
+
+Not controlled or not claimed:
+
+- The teacher sees the policy and the unguided follower does not. The comparison
+  measures a taught procedure plus gate against no supplied policy, not against
+  the same rules written into the follower prompt. A policy-text-only arm is
+  still the missing control for separating "any procedural text" from
+  "demonstrated and gated procedure".
+- The task instances are synthetic variants in one domain. Runs cluster by
+  template, so the simple Wilson/Newcombe intervals in the record treat
+  observations as independent and understate uncertainty over new tasks. Read
+  the per-task matched view and a task-cluster bootstrap alongside the pooled
+  interval.
+- The target is in-memory and deterministic given an instance. Wall time
+  includes provider latency but is not a cost measurement.
+- Teaching, review, token and latency costs are reported separately and are not
+  amortized. No dollar, productivity, generalization or weight-training claim
+  follows.
+- Model calls can batch multiple tool calls in one assistant message. The budget
+  is an API-call ceiling, not a tool-dispatch ceiling.
+- A saved procedure can be wrong for a new instance. The gate checks the
+  procedure's rendered arguments, not the procedure's semantic correctness; the
+  checker is what judges the final business state.
 
 ## Run
 
-Python must have Hermes dependencies. `--hermes-src` points to a Hermes checkout; credentials come from its normal configured provider environment. The first calls are route preflights; failure exits without a results record. A short smoke test is prudent before a full paid run.
+Use the Python that has Hermes dependencies. Credentials come from the normal
+provider environment; no key is written to a record.
 
 ```sh
 python3 benchmarks/guided-value/run_ab.py --list-tasks
-python3 benchmarks/guided-value/run_ab.py --selftest --runs-per-arm 1 --out /path/to/selftest.json
+python3 benchmarks/guided-value/run_ab.py --selftest --runs-per-arm 1 --out /tmp/selftest.json
 python3 benchmarks/guided-value/run_ab.py \
   --provider commandcode --model deepseek/deepseek-v4.1-flash-fast \
   --teacher-provider commandcode --teacher-model gpt-6-luna \
-  --tasks all --runs-per-arm 3 --out /path/to/results.json
+  --tasks all --runs-per-arm 5 \
+  --out benchmarks/guided-value/results-2026-12-03.json
 ```
 
-`--tasks` accepts `all`, a count spread across bands, or comma-separated IDs. `--selftest` uses a local loopback scripted OpenAI-compatible provider, with a correct teacher and deliberately wrong unguided follower; it requires no provider key or external network. It is a wiring control, **not a model-quality comparison**. It defaults to three band-spread tasks; pass explicit comma-separated IDs to cover all twelve. The real Hermes `AIAgent` and plugin hooks are exercised. Never commit secrets or raw provider credentials to results.
+`--tasks` accepts `all`, a count spread across bands, or comma-separated IDs.
+`--selftest` uses a local loopback scripted OpenAI-compatible provider with a
+policy-correct teacher, a guide-following guided follower and a deliberately
+wrong unguided follower. It requires no provider key or external network and is
+a wiring control, not a model-quality comparison. The real Hermes `AIAgent` and
+plugin hooks are exercised.
 
 ```sh
 python3 -m compileall -q benchmarks/guided-value
 python3 -m unittest discover -s benchmarks/guided-value -p 'test_*.py'
-HERMES_PY="$(command -v python3)" python3 -m unittest discover -s benchmarks/live-guided -p 'test_*.py'
 ```
 
 ## Claim ceiling
 
-These are synthetic variants within one domain, not independent samples of real fulfilment work. Repeated runs cluster by template; simple Wilson/Newcombe intervals in the output treat observations as independent and do not capture uncertainty over new tasks. Task-specific teacher demonstrations, retries, token use, latency and human review all have costs; teaching cost is reported separately and not amortized. The policy note given only to the teacher confounds saved-procedure effects with information transfer. No cost savings, model learning, generalization, or statistical superiority follows from a scripted selftest. The >=90% / <=60% / 30-point targets are experimental goals, not established results; inspect complete per-task matched records and report provider failures and missing teaching attempts before claiming either target is met.
+The claim is bounded to this task set, this target, this teacher/follower pair
+and this date. It supports "the saved procedure plus guide and gate produced a
+higher pass rate than no procedure under the same budget" if the retained
+record's interval excludes zero and the per-task view is not driven by one
+template. It does not support general model superiority, transfer to other
+domains, dollar savings, or a claim that the unguided model cannot do the task
+with a different prompt. Inspect the complete per-task traces and the teaching
+attempts before repeating a headline number.

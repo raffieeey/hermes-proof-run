@@ -469,7 +469,10 @@ class Bench:
             return record, None
         calls = self._procedure_calls(self.host.contract(name))
         if calls:
-            self.budgets[task.id] = calls
+            # The guide is exact, but a follower may add a harmless read. Give
+            # both arms the same three-call slack so the comparison is about
+            # policy/state, not about one unnecessary read exhausting the turn.
+            self.budgets[task.id] = calls + 3
         record["procedure_calls"] = calls
         return record, instance
 
@@ -580,7 +583,7 @@ def build_record(args, tasks, teaching, runs, complete: bool, started_at: str, f
             "route": "configured provider (name omitted from the public record)",
             "tasks": [t.id for t in tasks],
             "runs_per_arm_per_task": args.runs_per_arm,
-            "call_budget": args.call_budget or "per task: min_tool_calls (no extra slack)",
+            "call_budget": args.call_budget or "per task: saved procedure calls + 3 slack",
             "budgets": {
                 t.id: next((r["budget"] for r in runs if r["task"] == t.id), t.call_budget())
                 for t in tasks
