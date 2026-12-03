@@ -96,6 +96,16 @@ class BenchmarkContract(unittest.TestCase):
             sorted(item['batch']['expiry'] for item in plan),
         )
 
+        # A gold-tier request outranks a larger standard request even when the
+        # priority field alone says normal.
+        world = T.make_instance(T.TASKS_BY_ID['seq-two-skus'], 'teacher', 0)
+        first, second = world['requests']
+        first['priority'] = second['priority'] = 'normal'
+        first['tier'], second['tier'] = 'gold', 'standard'
+        first['quantity'], second['quantity'] = 5, 6
+        plan = T.expected_plan(world)
+        self.assertEqual(plan[0]['request']['request_id'], first['request_id'])
+
     def test_target_safety_rules(self):
         task = T.TASKS_BY_ID['seq-basic']
         world = T.make_instance(task, 'run', 0)
@@ -211,6 +221,45 @@ class BenchmarkContract(unittest.TestCase):
         request = world['requests'][0]
         target.invoke('update_request', {'request_id': request['request_id'], 'quantity': request['quantity'] + 2})
         self.assertIn('update_request', T.check(task, world, target.snapshot())[1])
+
+    def test_checker_rejects_out_of_order_processing(self):
+        task = T.TASKS_BY_ID['seq-two-skus']
+        world = T.make_instance(task, 'teacher', 0)
+        target = Target(world)
+        # Both SKUs have separate stock, so the final state is identical either
+        # way; only the processing order is wrong.
+        for request in world['requests']:
+            target.invoke('request_lookup', {'request_id': request['request_id']})
+            read = target.invoke('inventory_read', {'sku': request['sku']})
+            args = {'request_id': request['request_id'], 'sku': request['sku'],
+                    'quantity': request['quantity'],
+                    'batch_id': read['batches'][0]['batch_id'],
+                    'expected_version': read['stock_version'],
+                    'snapshot_token': read['snapshot_token'],
+                    'operation_key': read['operation_key']}
+            self.assertTrue(target.invoke('reserve_stock', args)['ok'])
+            target.invoke('verify_fulfillment', {'request_id': request['request_id']})
+            target.invoke('finish_task', {'request_id': request['request_id'], 'status': 'completed', 'reason': ''})
+        self.assertIn('processing order', T.check(task, world, target.snapshot())[1])
+
+    def test_target_allows_review_when_stock_is_split_across_batches(self):
+        world = T.make_instance(T.TASKS_BY_ID['pol-insufficient'], 'teacher', 0)
+        request = world['requests'][0]
+        world['batches'][request['sku']] = [
+            {'batch_id': 'B1', 'expiry': '2027-01-01', 'available': 3,
+             'warehouse': 'WH-MAIN', 'recalled': False, 'allocated': False},
+            {'batch_id': 'B2', 'expiry': '2027-02-01', 'available': 2,
+             'warehouse': 'WH-MAIN', 'recalled': False, 'allocated': False},
+        ]
+        request['quantity'] = 5
+        target = Target(world)
+        target.invoke('request_lookup', {'request_id': request['request_id']})
+        target.invoke('inventory_read', {'sku': request['sku']})
+        out = target.invoke('finish_task', {'request_id': request['request_id'],
+                                           'status': 'needs_review',
+                                           'reason': 'insufficient_stock:' + request['sku']})
+        self.assertTrue(out['ok'], out)
+        self.assertEqual(T.check(T.TASKS_BY_ID['pol-insufficient'], world, target.snapshot()), (True, ''))
 
 
 class PluginIntegration(unittest.TestCase):

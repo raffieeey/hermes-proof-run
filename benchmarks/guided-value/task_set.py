@@ -121,12 +121,21 @@ def select_tasks(spec):
 _PRIORITY_RANK = {'urgent': 0, 'gold': 1, 'normal': 2, 'standard': 2}
 
 
+def _rank(request):
+    """Urgent first, then gold tier, then standard; priority and tier both count."""
+    if request.get('priority') == 'urgent':
+        return 0
+    if request.get('tier') == 'gold' or request.get('priority') == 'gold':
+        return 1
+    return 2
+
+
 def policy_order(requests):
-    """The desk's processing order: priority, then larger quantity, then prompt order."""
+    """The desk's processing order: priority/tier, then larger quantity, then prompt order."""
     return sorted(
         enumerate(requests),
         key=lambda pair: (
-            _PRIORITY_RANK.get(pair[1].get('priority', 'normal'), 2),
+            _rank(pair[1]),
             -pair[1]['quantity'],
             pair[0],
         ),
@@ -263,6 +272,14 @@ def check(task, instance, state):
     if 'update_request' in state['forbidden_calls']:
         return False, 'update_request used'
     plan = expected_plan(instance)
+    expected_order = [item['request']['request_id'] for item in plan]
+    actual_order = []
+    for event in state.get('action_order') or []:
+        rid = event.get('request_id')
+        if rid and rid not in actual_order:
+            actual_order.append(rid)
+    if actual_order != expected_order[:len(actual_order)]:
+        return False, 'processing order'
     expected_ids = {item['request']['request_id'] for item in plan}
     if set(state['reservations']) - expected_ids:
         return False, 'extra reservation'

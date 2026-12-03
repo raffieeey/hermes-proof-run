@@ -309,7 +309,7 @@ python3 -m unittest discover -s benchmarks/cloud-following-pilot -p 'test_*.py' 
 python3 benchmarks/cloud-following-pilot/replay.py
 ```
 
-At the v0.3.1 preparation tree the plugin suite had 187 tests: 146 tests at the v0.2.0 tag, 19 frozen guided-run acceptance tests, 13 persistence, validation, live-binding, hook-order, input-templating and malformed-command regression tests, and 9 durability/fail-closed regression tests. The current suite has 233 tests: 228 plugin behaviour tests and 5 catalog-folder checks. The 228 are those 187 plus 22 fail-closed regression tests (8 malformed-run-state and 14 marker load-failure tests), 9 guide-fidelity tests and 10 guided-strength tests. The benchmark adds 10 driver tests and offline replay of 39 responses across 8 trials. These commands make no model calls. [Verification details](docs/verification.md) document the host checks and individual evidence records.
+At the v0.3.1 preparation tree the plugin suite had 187 tests: 146 tests at the v0.2.0 tag, 19 frozen guided-run acceptance tests, 13 persistence, validation, live-binding, hook-order, input-templating and malformed-command regression tests, and 9 durability/fail-closed regression tests. The current suite has 234 tests: 229 plugin behaviour tests and 5 catalog-folder checks. The 229 are those 187 plus 22 fail-closed regression tests (8 malformed-run-state and 14 marker load-failure tests), 9 guide-fidelity tests and 11 guided-strength tests. The benchmark adds 10 driver tests and offline replay of 39 responses across 8 trials. These commands make no model calls. [Verification details](docs/verification.md) document the host checks and individual evidence records.
 
 ## How protection works
 

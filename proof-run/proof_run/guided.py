@@ -680,6 +680,7 @@ def compile_plan(procedure: dict, values: dict) -> dict:
     if action_tools & read_tools:
         raise GuidedError("a procedure tool cannot be both an action and a read")
     return {
+        "schema": 2,
         "inputs": bound,
         "steps": steps,
         "tools": sorted(action_tools),
@@ -766,7 +767,12 @@ def validate_run(run, *, finished: bool = False) -> None:
         step_tools.add(step["tool"])
     if step_tools != set(tools):
         raise GuidedError("plan tool list does not match its steps")
+    schema = plan.get("schema", 1)
+    if type(schema) is not int or schema < 1:
+        raise GuidedError("plan schema is unreadable")
     deny = plan.get("deny", [])
+    if schema >= 2 and "deny" not in plan:
+        raise GuidedError("plan has no excluded-tool list")
     if not isinstance(deny, list) or not all(isinstance(name, str) for name in deny):
         raise GuidedError("plan excluded-tool list is unreadable")
     index = run.get("index")
@@ -784,6 +790,15 @@ def evaluate_call(
     every exception here as a fail-closed hold.
     """
     if tool_name in READ_ONLY_TOOLS:
+        if isinstance(run, dict) and run.get("state") != "completed":
+            plan = run.get("plan")
+            if isinstance(plan, dict) and tool_name in (plan.get("deny") or []):
+                run["blocks"] = run.get("blocks", 0) + 1
+                return _after_block(
+                    run,
+                    f"guided run '{run.get('name')}': tool {tool_name} is excluded by "
+                    "this procedure and was not executed. Nothing was executed.",
+                )
         return None
     completed = isinstance(run, dict) and run.get("state") == "completed"
     validate_run(run, finished=completed)

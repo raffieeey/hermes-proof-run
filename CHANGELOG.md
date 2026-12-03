@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- Excluded tools are now denied before the read-only shortcut, and a plan schema 2 run must carry its `deny` list; removing or damaging the list fails closed instead of silently releasing exclusions.
+- The guided-value checker validates the target's successful action order against the desk's priority/tier order, combines `tier=gold` with `priority`, and allows an `insufficient_stock` review when no single eligible batch fits even if split stock could cover the quantity.
 - The guide states every step of the procedure, not only the current one. `pre_llm_call` fires once per user turn, so the previous text left later steps as tool names; a run now renders each step's tool and arguments, marks the current step `NOW`, and lists the reads to perform before each step in recorded order.
 - A recorded number binds to the read that produced it. Candidates are kept per `(tool`, read arguments, `field)` rather than per value, so a demonstration where a request quantity equals the available stock resolves the quantity from the request instead of baking the teacher's constant. When several reads hold the same value, the field name and the action's other arguments pick the source; if that still leaves more than one, the save refuses with a readable error. A stable field returned identically by two reads (a SKU) binds to the newest read.
 - A live read older than 300 seconds no longer satisfies a dynamic slot; the gate blocks with the same `fresh read data is missing` message it uses for a missing read.
@@ -23,7 +25,7 @@
 
 ### Verification
 
-- 233 plugin tests pass: 228 behaviour tests and 5 catalog-folder checks. The real-host verifier passes 25/25 probes with zero network attempts on this tree. The guided-value benchmark and its retained record are described in `benchmarks/guided-value/README.md`; the full run result is recorded there after review.
+- 234 plugin tests pass: 229 behaviour tests and 5 catalog-folder checks. The real-host verifier passes 25/25 probes with zero network attempts on this tree. The guided-value benchmark and its retained record are described in `benchmarks/guided-value/README.md`; the full run result is recorded there after review.
 - The post-fix A/B run (12 tasks, three runs per arm, `deepseek-v4.1-flash` follower, `gpt-6-luna` teacher) put guided at 36/36 and unguided at 35/36 (+2.8 points, 95% interval -7.1 to +14.2), with 72/72 planned runs executed, 12/12 procedures saved, 15 teaching attempts (3 failed) counted, and no gate blocks. The set is at ceiling, so this does not demonstrate superiority. Record: `benchmarks/live-guided/results-2026-11-17-final.json`.
 
 ## [0.3.2] - 2026-11-17
@@ -41,7 +43,7 @@
 
 ### Verification
 
-- At release-preparation commit `9de5f4e` (2026-11-16), 187 plugin behaviour tests, 10 benchmark tests, and offline replay of 39 responses across 8 trials passed. The suite has since grown to 233 tests: 228 plugin behaviour tests and 5 catalog-folder checks. The real-host verifier passed 25/25 probes with zero network attempts; the detailed receipt is `docs/host-verification-2026-11-16.json`.
+- At release-preparation commit `9de5f4e` (2026-11-16), 187 plugin behaviour tests, 10 benchmark tests, and offline replay of 39 responses across 8 trials passed. The suite has since grown to 234 tests: 229 plugin behaviour tests and 5 catalog-folder checks. The real-host verifier passed 25/25 probes with zero network attempts; the detailed receipt is `docs/host-verification-2026-11-16.json`.
 
 ## [0.3.0] - 2026-11-14
 

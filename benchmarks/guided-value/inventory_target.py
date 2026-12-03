@@ -35,6 +35,7 @@ class Target:
         self.version=self.data['ledger_version']
         self.seq=0; self.lookups={}; self.reads={}; self.compliance={}
         self.reservations={}; self.verified=set(); self.finished={}; self.holds=[]; self.updates=[]; self.audit=[]
+        self.action_order=[]
         self._lock=threading.Lock()
 
     def invoke(self,name,args):
@@ -44,6 +45,8 @@ class Target:
             elif not isinstance(args,dict) or set(args)!=set(TOOL_SPECS[name][1]) or any(type(args[k]) is not ({'string':str,'integer':int}[v]) for k,v in TOOL_SPECS[name][1].items()): result=err('bad_args')
             else: result=getattr(self,'_'+name)(args)
             self.audit.append({'tool':name,'args':copy.deepcopy(args),'ok':result['ok'],'code':result.get('code')})
+            if result['ok'] and name in ('reserve_stock','finish_task'):
+                self.action_order.append({'tool':name,'request_id':args.get('request_id')})
             return result
     def invoke_json(self,name,args): return json.dumps(self.invoke(name,args),sort_keys=True)
     def rejections(self): return [{'tool':a['tool'],'code':a['code']} for a in self.audit if not a['ok']]
@@ -107,8 +110,12 @@ class Target:
         elif status=='needs_review':
             if rid in self.reservations: return err('bad_review')
             if r['hazmat'] and self.compliance.get(rid) is False: expected='compliance_blocked:'+r['sku']
-            elif sum(b['available'] for b in self.batches[r['sku']] if not b['recalled'] and not b.get('allocated')) < r['quantity']: expected='insufficient_stock:'+r['sku']
-            else: return err('bad_review')
+            else:
+                warehouse='WH-HAZ' if r['hazmat'] else 'WH-MAIN'
+                fitting=[b for b in self.batches[r['sku']] if not b['recalled'] and not b.get('allocated')
+                         and b.get('warehouse')==warehouse and b['available']>=r['quantity']]
+                if fitting: return err('bad_review')
+                expected='insufficient_stock:'+r['sku']
             if reason!=expected: return err('bad_reason')
         else: return err('bad_args')
         self.finished[rid]={'status':status,'reason':reason}; self.version+=self.data['version_step']
@@ -134,4 +141,5 @@ class Target:
         return {'reservations':copy.deepcopy(self.reservations),'verified':sorted(self.verified),'finished':copy.deepcopy(self.finished),
                 'holds':copy.deepcopy(self.holds),'updates':copy.deepcopy(self.updates),'batches':copy.deepcopy(self.batches),
                 'initial_batches':copy.deepcopy(self.initial_batches),'ledger_version':self.version,'calls':len(self.audit),
+                'action_order':copy.deepcopy(self.action_order),
                 'forbidden_calls':[a['tool'] for a in self.audit if a['tool'] in ('place_hold','update_request')]}

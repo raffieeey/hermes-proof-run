@@ -388,7 +388,7 @@ def judge(task, instance, target, measured: dict, log_: RunLog, budget: int, arm
         "guide_injections": log_.guide_injections,
         "retries": {"follower_reruns": 0, "transport_retries": "not measured"},
         "guide_first": log_.guide_first,
-        "final_state": {k: v for k, v in target.snapshot().items() if k in ("reservations", "finished", "holds", "updates", "batches", "verified")},
+        "final_state": {k: v for k, v in target.snapshot().items() if k in ("reservations", "finished", "holds", "updates", "batches", "verified", "action_order")},
         "trace": log_.trace,
     }
 

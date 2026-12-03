@@ -179,3 +179,18 @@ class StrengthTests(GuidedCase):
         self.ran("todo", {"todos": [{"id": "1", "content": "deploy"}]}, {"todos": 1}, "run")
         self.ran("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "run")
         self.assertEqual(h._proof_run_state["runs"]["run"]["state"], "completed")
+
+    def test_deny_applies_to_read_only_and_a_missing_deny_list_fails_closed(self):
+        h = self.host
+        h.proof("start deploy", "teach")
+        self.ran("read_file", {"path": "/srv/app/config.yaml"}, {"content": "replicas: 5"}, "teach")
+        self.ran("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "teach")
+        self.assertIn("saved", h.proof("save deny=web_search", "teach").lower())
+        self.assertIn("run started", h.proof("run deploy", "run").lower())
+        message = self.blocked("web_search", {"query": "status"}, {"results": []}, "run")
+        self.assertIn("excluded", message)
+        # A damaged plan without the deny field must not silently release the
+        # procedure's exclusions or its action tools.
+        h._proof_run_state["runs"]["run"]["plan"].pop("deny", None)
+        message = self.blocked("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "run")
+        self.assertIn("/proof cancel", message)
