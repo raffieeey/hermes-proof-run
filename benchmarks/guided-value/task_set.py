@@ -226,6 +226,9 @@ def make_instance(task, role, k, avoid=None):
                 }
                 for available, offset, warehouse, flags in task.layout
             ]
+            # Batch order is deliberately randomized. A procedure must select
+            # by the desk rule, not by the demonstrated list index.
+            rng.shuffle(batches[req['sku']])
         inst = {
             'salt': tag() + tag(),
             'ledger_version': rng.randrange(100000, 999999)

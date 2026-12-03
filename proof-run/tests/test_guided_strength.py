@@ -194,3 +194,43 @@ class StrengthTests(GuidedCase):
         h._proof_run_state["runs"]["run"]["plan"].pop("deny", None)
         message = self.blocked("terminal", {"command": "./deploy.sh api 2.1.0"}, term("ok"), "run")
         self.assertIn("/proof cancel", message)
+
+    def test_selector_resolves_best_fit_fefo_and_warehouse_on_shuffled_lists(self):
+        import time
+        from proof_run.core import fact_key
+        batches = [
+            {"batch_id": "B16", "available": 16, "expiry": "2027-03-01", "warehouse": "WH-MAIN", "recalled": False, "allocated": False},
+            {"batch_id": "B6", "available": 6, "expiry": "2027-01-01", "warehouse": "WH-MAIN", "recalled": False, "allocated": False},
+            {"batch_id": "H20", "available": 20, "expiry": "2027-02-01", "warehouse": "WH-HAZ", "recalled": False, "allocated": False},
+        ]
+        reads = {
+            fact_key("inventory_read", {"sku": "S"}): {
+                "observed_at": time.monotonic(),
+                "result": {"perishable": False, "batches": batches},
+            }
+        }
+        base = {
+            "$proof": "select", "tool": "inventory_read", "args": {"sku": "S"},
+            "from": "batches", "field": "batch_id", "require": "first",
+            "where": [{"field": "recalled", "op": "==", "value": False}],
+        }
+        best_fit = base | {
+            "where": base["where"] + [{"field": "available", "op": ">=", "value": 5}],
+            "order_by": [{"field": "available", "dir": "asc"}, {"field": "expiry", "dir": "asc"}],
+        }
+        self.assertEqual(bindings.resolve_dynamic({"batch_id": best_fit}, reads)[0]["batch_id"], "B6")
+        fefo = base | {
+            "where": base["where"] + [{"field": "available", "op": ">=", "value": 5}],
+            "order_by": [{"field": "expiry", "dir": "asc"}],
+        }
+        self.assertEqual(bindings.resolve_dynamic({"batch_id": fefo}, reads)[0]["batch_id"], "B6")
+        hazmat = base | {
+            "where": base["where"] + [{"field": "warehouse", "op": "==", "value": "WH-HAZ"}],
+            "order_by": [{"field": "available", "dir": "asc"}],
+        }
+        self.assertEqual(bindings.resolve_dynamic({"batch_id": hazmat}, reads)[0]["batch_id"], "H20")
+        impossible = hazmat | {
+            "where": hazmat["where"] + [{"field": "available", "op": ">=", "value": 99}],
+        }
+        _, missing = bindings.resolve_dynamic({"batch_id": impossible}, reads)
+        self.assertTrue(missing)

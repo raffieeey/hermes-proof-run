@@ -1,7 +1,7 @@
 name: proof-run
 requires_hermes: ">=0.21.0"
-version: "0.4.0"
-description: "Record a task once, save it as a procedure with inputs, and run it with a cheaper model that is guided and checked step by step. Per-step tool-result guides, nested live bindings, bounded no-write retries and excluded tools are supported. Strict exact guards and checked-execution workflows remain. Guided runs make no model-inference or network requests; the separate workflow backend can use local Ollama over loopback HTTP."
+version: "0.5.0"
+description: "Record a task once, save it as a procedure with inputs, and run it with a cheaper model that is guided and checked step by step. Per-step tool-result guides, nested live bindings, semantic selection rules, bounded no-write retries and excluded tools are supported. Strict exact guards and checked-execution workflows remain. Guided runs make no model-inference or network requests; the separate workflow backend can use local Ollama over loopback HTTP."
 entry: __init__.py
 author: raffieeey
 license: MIT

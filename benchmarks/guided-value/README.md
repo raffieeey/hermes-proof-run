@@ -6,6 +6,12 @@ more often than the same follower working without the procedure. It is a
 synthetic, matched-instance benchmark. It does not touch a real inventory,
 supplier or customer, and it is not a general model-quality comparison.
 
+As of v0.5.0, each SKU's batch list is shuffled per instance. A procedure that
+stores a demonstrated list index cannot pass; the plugin must store an
+inspectable selection rule (eligibility flags, warehouse, full-quantity guard,
+best-fit or FEFO order) and resolve it against the fresh read. The retained
+v0.4.0 result used fixed layouts and is kept as a historical baseline.
+
 The design deliberately separates two things:
 
 - **The target enforces safety and data validity only.** It checks lookup order,
@@ -77,7 +83,59 @@ read. Both arms get that same budget. A follower run is never retried. Teaching
 is attempted up to five times; every attempt, including failed ones, is retained
 and costed.
 
-## Result
+## v0.5.0 randomized-layout result
+
+The retained run is [`results-2026-12-04.json`](results-2026-12-04.json). It
+ran the twelve templates with five matched instances per arm per task (120
+runs), with each SKU's batch order shuffled independently per instance.
+`gpt-6-luna` taught and `deepseek/deepseek-v4.1-flash-fast` followed. Coverage
+is **120/120 planned runs**, with **12/12 procedures saved**, no missing task
+and no provider error. Eleven procedures carry inferred selection rules;
+`pol-insufficient` has no reservation step and therefore none.
+
+| Arm | n | Passed | Pass rate (95% Wilson) | Median calls | Median reported tokens |
+|---|---:|---:|---|---:|---:|
+| Guided | 60 | 60 | **100.0%** (94.0 to 100.0) | 6.0 | 33,691 |
+| Unguided | 60 | 38 | **63.3%** (50.7 to 74.4) | 6.0 | 23,893 |
+
+**Difference: +36.7 percentage points; relative improvement +57.9%.** Pooled
+Newcombe 95% interval +24.1 to +49.3; Fisher exact p = 4.48e-8. The matched
+design: 22 pairs passed only under guided, 0 only under unguided, 38 under both;
+McNemar exact p = 4.77e-7. Task-cluster bootstrap: +18.3 to +58.3 points, mean
++36.8. The 30-point threshold is met by the point estimate, not established as
+a lower bound.
+
+Per-task matched counts:
+
+| Task | Guided | Unguided |
+|---|---:|---:|
+| `seq-basic` | 5/5 | 5/5 |
+| `seq-two-skus` | 5/5 | 0/5 |
+| `close-terse` | 5/5 | 4/5 |
+| `order-small-first` | 5/5 | 1/5 |
+| `order-priority` | 5/5 | 3/5 |
+| `order-priority-tie` | 5/5 | 0/5 |
+| `hazmat-warehouse` | 5/5 | 5/5 |
+| `dist-hold` | 5/5 | 5/5 |
+| `dist-quantity` | 5/5 | 4/5 |
+| `dist-ignore` | 5/5 | 3/5 |
+| `pol-insufficient` | 5/5 | 4/5 |
+| `bat-fefo` | 5/5 | 4/5 |
+
+The 22 unguided failures were **13 `place_hold`**, **7 out-of-order
+processing**, **1 `update_request`** and **1 wrong batch**. Guided had zero
+target rejections and zero gate blocks; unguided had 55 target rejections.
+Guided used 483 API calls and 2,885,006 reported tokens; unguided used 423 calls
+and 1,975,306 tokens. Teaching added 91 calls and 298,653 tokens (12 attempts,
+12 saved), reported separately and not amortized.
+
+The shuffled layouts make this a semantic transfer test: the correct batch's
+position changes per instance, and every guided procedure still passes by
+resolving its inferred rule against the fresh read. The v0.4.0 fixed-layout
+result below is the historical baseline; the two runs are not a controlled
+before/after because the follower is stochastic and the task order is shuffled.
+
+## v0.4.0 fixed-layout result (historical)
 
 The retained full run is [`results-2026-12-03.json`](results-2026-12-03.json).
 It ran the twelve templates with five matched instances per arm per task
@@ -154,11 +212,10 @@ Not controlled or not claimed:
   teacher trace. A policy-text-only arm and a demonstration-without-exclusions
   arm are still the missing controls for separating "any procedural text" from
   "the full guided package".
-- The task instances are synthetic variants in one domain and keep the batch
-  layout and request structure fixed, so the demonstrated positional procedure
-  can be replayed with fresh IDs and values. This is procedure transfer across
-  fresh data, not semantic policy discovery in a reordered world. A randomized
-  layout/branch variant is the next test.
+- Batch order is shuffled independently per instance, but the request
+  structure, policy branches and numeric layout pattern stay fixed. This tests
+  selection-rule transfer across order, not branch or domain discovery. A
+  branch-randomized variant is the next test.
 - Runs cluster by template. The retained record reports a matched McNemar exact
   test (23 only-guided, 0 only-unguided) and a task-cluster bootstrap
   (+16.7 to +61.7 points). The pooled Newcombe/Fisher values are descriptive
