@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
 ### Added
 
 - Nested live-result bindings: a recorded action value that came from a scalar leaf inside a read result now stores its JSON path (`inventory_read.batches[0].batch_id`) and resolves that path from the run's fresh read. Top-level bindings keep their existing form; ambiguous equal leaves are refused.
@@ -21,6 +23,7 @@
 
 ### Verification
 
+- 233 plugin tests pass: 228 behaviour tests and 5 catalog-folder checks. The real-host verifier passes 25/25 probes with zero network attempts on this tree. The guided-value benchmark and its retained record are described in `benchmarks/guided-value/README.md`; the full run result is recorded there after review.
 - The post-fix A/B run (12 tasks, three runs per arm, `deepseek-v4.1-flash` follower, `gpt-6-luna` teacher) put guided at 36/36 and unguided at 35/36 (+2.8 points, 95% interval -7.1 to +14.2), with 72/72 planned runs executed, 12/12 procedures saved, 15 teaching attempts (3 failed) counted, and no gate blocks. The set is at ceiling, so this does not demonstrate superiority. Record: `benchmarks/live-guided/results-2026-11-17-final.json`.
 
 ## [0.3.2] - 2026-11-17

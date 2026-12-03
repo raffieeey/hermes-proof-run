@@ -9,7 +9,7 @@ tier: community
 category: automation
 # Inherited from the upstream entry; this audit did not test the declared minimum.
 requires_hermes: ">=0.21.0"
-version: "0.3.2"
+version: "0.4.0"
 platforms: [linux]
 capabilities:
   provides_tools: []
@@ -17,6 +17,7 @@ capabilities:
     - pre_tool_call
     - post_tool_call
     - pre_llm_call
+    - transform_tool_result
     - on_session_finalize
   provides_middleware: []
   requires_env: []
