@@ -295,14 +295,14 @@ All eight runs reserved the correct quantity. Most missed completions ran out of
 
 ### Guided-value benchmark
 
-The v0.4.0 benchmark tests the full guided package against no procedure on twelve fixed fulfilment-desk templates. The target enforces safety only; the checker enforces the desk's priority, best-fit/FEFO, hazmat-warehouse and closing rules. Five matched instances per arm per task, `gpt-6-luna` teaching and `deepseek/deepseek-v4.1-flash-fast` following, 120/120 planned runs and 12/12 procedures saved:
+The v0.5.0 benchmark tests the full guided package against no procedure on twelve fixed fulfilment-desk templates, with each SKU's **batch order shuffled per instance**. The target enforces safety only; the checker enforces the desk's priority, best-fit/FEFO, hazmat-warehouse and closing rules. Five matched instances per arm per task, `gpt-6-luna` teaching and `deepseek/deepseek-v4.1-flash-fast` following, 120/120 planned runs and 12/12 procedures saved:
 
 | Arm | n | Passed | Pass rate | 95% Wilson |
 |---|---:|---:|---:|---|
 | Guided | 60 | 60 | **100.0%** | 94.0 to 100.0 |
-| Unguided | 60 | 37 | **61.7%** | 49.0 to 72.9 |
+| Unguided | 60 | 38 | **63.3%** | 50.7 to 74.4 |
 
-**Difference +38.3 points, +62.2% relative.** Twenty-three matched pairs passed only under guided and none passed only under unguided (McNemar p = 2.38e-7); the pooled Newcombe interval is +25.6 to +51.0 and a task-cluster bootstrap is +16.7 to +61.7. The guided arm had zero target rejections; the unguided failures were 14 `place_hold`, 7 out-of-order processing and 2 `update_request`. The 30-point threshold is met by the point estimate, not established as a lower bound. This is transfer across fresh IDs and values on fixed templates, not semantic policy discovery; the hand-authored exclusion list is part of the guided package. See the [full result, per-task counts, costs and claim ceiling](benchmarks/guided-value/README.md).
+**Difference +36.7 points, +57.9% relative.** Twenty-two matched pairs passed only under guided and none passed only under unguided (McNemar p = 4.77e-7); the pooled Newcombe interval is +24.1 to +49.3 and a task-cluster bootstrap is +18.3 to +58.3. The guided arm had zero target rejections; the unguided failures were 13 `place_hold`, 7 out-of-order processing, 1 `update_request` and 1 wrong batch. The 30-point threshold is met by the point estimate, not established as a lower bound. The shuffled layouts make this a semantic transfer test: every guided procedure resolves an inferred selection rule (best-fit, FEFO, warehouse, eligibility, full-quantity guard) against the fresh read, not a demonstrated index. The hand-authored exclusion list remains part of the guided package. See the [full result, per-task counts, costs and claim ceiling](benchmarks/guided-value/README.md).
 
 ### Live guided-run check
 

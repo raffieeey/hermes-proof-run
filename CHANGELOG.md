@@ -11,7 +11,8 @@
 
 ### Verification
 
-- 235 plugin tests pass: 230 behaviour tests and 5 catalog-folder checks. The randomized-layout live benchmark result is recorded under `benchmarks/guided-value/` when the run completes.
+- 235 plugin tests pass: 230 behaviour tests and 5 catalog-folder checks. The real-host verifier passes 25/25 probes with zero network attempts on this tree.
+- The randomized-layout full run (12 templates, 5 matched runs per arm per task, shuffled batch order) passed **60/60 guided** and **38/60 unguided**: +36.7 points, +57.9% relative, 22 matched pairs only-guided and 0 only-unguided (McNemar p=4.77e-7), pooled Newcombe 95% +24.1 to +49.3, task-cluster bootstrap +18.3 to +58.3. 120/120 planned runs executed, 12/12 procedures saved, 12 teaching attempts, no provider error. Record: `benchmarks/guided-value/results-2026-12-04.json`. The 30-point threshold is met by the point estimate, not established as a lower bound.
 
 ## [0.4.0] - 2026-12-03
 
