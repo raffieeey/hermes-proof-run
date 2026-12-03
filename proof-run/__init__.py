@@ -808,6 +808,14 @@ def _guided_contract(ctx, name):
 
 
 def _guided_save(ctx, state, session, rest):
+    def _selectors(value):
+        if isinstance(value, dict):
+            if value.get("$proof") == "select":
+                return 1
+            return sum(_selectors(item) for item in value.values())
+        if isinstance(value, list):
+            return sum(_selectors(item) for item in value)
+        return 0
     recording = state["recorders"].get(session)
     if recording is None:
         return (
@@ -846,6 +854,12 @@ def _guided_save(ctx, state, session, rest):
     state["buffers"].pop(session, None)
     inputs = [item["name"] for item in procedure["inputs"]]
     detail = f"Inputs: {', '.join(inputs)}." if inputs else "No inputs."
+    selectors = _selectors(procedure)
+    if selectors:
+        detail += (
+            f" Inferred {selectors} selection rule(s); review the predicates with "
+            f"/proof inspect {contract['contract_id']} before reuse."
+        )
     hint = f"/proof run {contract['contract_id']}"
     if inputs:
         hint += " " + " ".join(f"{name}=<value>" for name in inputs)
