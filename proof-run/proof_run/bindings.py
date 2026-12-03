@@ -14,9 +14,15 @@ import time
 from .core import READ_ONLY_TOOLS, fact_key
 
 _DYNAMIC = "live_result"
+_SELECT = "select"
 MIN_STRING = 4
 # A read is fresh for the same window the gate documents for remembered reads.
 MAX_READ_AGE = 300.0
+_SELECT_OPS = {"==", "!=", "in", ">", ">=", "<", "<="}
+_SELECT_DIRS = {"asc", "desc"}
+_SELECT_REQUIRE = {"first", "unique"}
+_SELECT_KEYS = {"$proof", "tool", "args", "from", "where", "order_by", "field", "require"}
+_SELECT_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _VOLATILE = re.compile(
     r"(?:token|version|revision|(?:^|_)id$|(?:^|_)key$|nonce|cursor|etag|checksum|digest|hash|sequence|serial)",
     re.IGNORECASE,
@@ -287,7 +293,146 @@ def marker_name(marker):
     return text
 
 
+def valid_selector(marker) -> bool:
+    if not isinstance(marker, dict) or set(marker) - _SELECT_KEYS:
+        return False
+    if marker.get("$proof") != _SELECT:
+        return False
+    if not isinstance(marker.get("tool"), str) or not marker["tool"]:
+        return False
+    if not isinstance(marker.get("args"), dict):
+        return False
+    if not isinstance(marker.get("from"), str) or not _SELECT_FIELD.fullmatch(marker["from"]):
+        return False
+    if not isinstance(marker.get("field"), str) or not _SELECT_FIELD.fullmatch(marker["field"]):
+        return False
+    if marker.get("require", "first") not in _SELECT_REQUIRE:
+        return False
+    where = marker.get("where", [])
+    if not isinstance(where, list) or len(where) > 16:
+        return False
+    for item in where:
+        if not isinstance(item, dict) or set(item) != {"field", "op", "value"}:
+            return False
+        if not isinstance(item.get("field"), str) or not _SELECT_FIELD.fullmatch(item["field"]):
+            return False
+        if item.get("op") not in _SELECT_OPS:
+            return False
+        if item["op"] == "in" and not isinstance(item.get("value"), list):
+            return False
+    order_by = marker.get("order_by", [])
+    if not isinstance(order_by, list) or len(order_by) > 4:
+        return False
+    for item in order_by:
+        if not isinstance(item, dict) or set(item) != {"field", "dir"}:
+            return False
+        if not isinstance(item.get("field"), str) or not _SELECT_FIELD.fullmatch(item["field"]):
+            return False
+        if item.get("dir") not in _SELECT_DIRS:
+            return False
+    return True
+
+
+def selector_name(marker: dict) -> str:
+    return f"{marker.get('tool')}.{marker.get('from')}.{marker.get('field')}"
+
+
+def _select_value(item: dict, field: str):
+    value = item.get(field)
+    if type(value) not in (str, int, float, bool):
+        raise BindingError(f"selector field {field!r} is not a scalar")
+    return value
+
+
+def _select_match(item: dict, condition: dict, reads: dict):
+    value = item.get(condition["field"])
+    right = condition.get("value")
+    if isinstance(right, dict) and right.get("$proof"):
+        right, missing = resolve_dynamic(right, reads)
+        if missing:
+            return None, "a selector condition value is not ready"
+    op = condition["op"]
+    try:
+        if op == "==":
+            ok = value == right
+        elif op == "!=":
+            ok = value != right
+        elif op == "in":
+            ok = value in right
+        elif op in (">", ">=", "<", "<="):
+            if type(value) not in (int, float, str) or type(right) not in (int, float, str):
+                return None, "selector comparison is not numeric or string"
+            ok = {
+                ">": value > right,
+                ">=": value >= right,
+                "<": value < right,
+                "<=": value <= right,
+            }[op]
+        else:
+            return None, "selector operator is invalid"
+    except (TypeError, ValueError):
+        return None, "selector comparison failed"
+    return ok, ""
+
+
+def _resolve_selector(marker: dict, reads: dict):
+    if not valid_selector(marker):
+        return None, False, "the selector is invalid"
+    args, missing = resolve_dynamic(marker.get("args") or {}, reads)
+    if missing:
+        return None, False, "the selector's read arguments are not ready"
+    tool = marker["tool"]
+    try:
+        key = fact_key(tool, args)
+    except Exception:
+        return None, False, "the selector has invalid read arguments"
+    read = reads.get(key)
+    if not isinstance(read, dict):
+        return None, False, f"no successful {tool} read with arguments {args!r}"
+    observed = read.get("observed_at")
+    if not isinstance(observed, (int, float)) or time.monotonic() - observed > MAX_READ_AGE:
+        return None, False, f"the {tool} read is older than {MAX_READ_AGE:g} seconds"
+    result = read.get("result")
+    items = result.get(marker["from"]) if isinstance(result, dict) else None
+    if not isinstance(items, list) or not items:
+        return None, False, f"the selector source {selector_name(marker)} is missing"
+    selected = []
+    for item in items:
+        if not isinstance(item, dict):
+            return None, False, "the selector source contains a non-object item"
+        matched = True
+        for condition in marker.get("where", []):
+            ok, reason = _select_match(item, condition, reads)
+            if ok is None:
+                return None, False, reason
+            if not ok:
+                matched = False
+                break
+        if matched:
+            selected.append(item)
+    if not selected:
+        return None, False, "no item matches the selector"
+    if marker.get("require", "first") == "unique" and len(selected) != 1:
+        return None, False, "the selector is ambiguous"
+    order_by = marker.get("order_by", [])
+    for order in reversed(order_by):
+        field = order["field"]
+        values = [_select_value(item, field) for item in selected]
+        if len({type(value) for value in values}) != 1:
+            return None, False, "selector order values have mixed types"
+        try:
+            selected.sort(key=lambda item: _select_value(item, field), reverse=order["dir"] == "desc")
+        except TypeError:
+            return None, False, "selector order comparison failed"
+    value = selected[0].get(marker["field"])
+    if type(value) not in (str, int, float, bool):
+        return None, False, f"the selected field {selector_name(marker)} is not a scalar"
+    return copy.deepcopy(value), True, ""
+
+
 def _lookup_marker(marker: dict, reads: dict):
+    if marker.get("$proof") == _SELECT:
+        return _resolve_selector(marker, reads)
     tool, args, field = marker.get("tool"), marker.get("args"), marker.get("field")
     if not isinstance(tool, str) or not isinstance(args, dict) or not isinstance(field, str):
         return None, False, "the live slot is invalid"
@@ -329,6 +474,12 @@ def resolve_dynamic(value, reads: dict):
                     missing.append(marker_name(node))
                     return node
                 return resolved
+            if marker == _SELECT:
+                resolved, ok, _reason = _resolve_selector(node, reads)
+                if not ok:
+                    missing.append(selector_name(node))
+                    return node
+                return resolved
             if marker == "concat":
                 out = []
                 for part in node.get("parts") or []:
@@ -362,6 +513,16 @@ def marker_reads(template, inputs: dict | None = None) -> list[dict]:
                         "args": copy.deepcopy(node.get("args") or {}),
                         "field": node.get("field"),
                         **({"path": copy.deepcopy(node["path"])} if "path" in node else {}),
+                    })
+                return
+            if node.get("$proof") == _SELECT and isinstance(node.get("tool"), str):
+                key = (node.get("tool"), repr(node.get("args")), "select", node.get("from"))
+                if key not in seen:
+                    seen.add(key)
+                    found.append({
+                        "tool": node["tool"],
+                        "args": copy.deepcopy(node.get("args") or {}),
+                        "field": node.get("from"),
                     })
                 return
             for item in node.values():

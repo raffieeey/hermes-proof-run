@@ -4,9 +4,15 @@
 
 Proof Run records the checks and actions of a successful Hermes task, makes the procedure inspectable, and checks covered actions when you reuse it.
 
-**v0.4.0** · Hermes Agent plugin · MIT
+**v0.5.0** · Hermes Agent plugin · MIT
 
 [Watch or download the product overview (MP4)](https://github.com/raffieeey/hermes-proof-run/releases/download/v0.2.0/proof-run-overview.mp4)
+
+## What's new in v0.5.0
+
+- **Semantic selection rules:** a demonstrated list choice becomes an inspectable rule (eligibility flags, warehouse, full-quantity guard, best-fit or FEFO order), not a list index. The guide renders the rule and the gate resolves it against the fresh read, so the procedure transfers when batch order changes.
+- **Randomized-layout transfer:** the guided-value benchmark shuffles each SKU's batch order per instance, so a positional replay cannot pass.
+- **v0.4.0 retained:** per-step result guides, nested bindings, bounded no-write retries, excluded tools and the first guided-value result remain.
 
 ## What's new in v0.4.0
 
@@ -41,7 +47,7 @@ test "${#PLUGIN_SHA}" -eq 40
 hermes plugins install raffieeey/hermes-proof-run/proof-run --ref "$PLUGIN_SHA" --enable
 ```
 
-v0.4.0 is tagged and released. The previous releases, v0.3.2 and v0.3.1, are tagged. The [upstream Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/proof-run.yaml) still pins v0.1.0 at `36f3f4111b6d8cd5cf67d53eaf54e62148fcf3ca`, which predates these commands. The proposed update is in [docs/catalog-entry.yaml](docs/catalog-entry.yaml) and is not in the catalog yet.
+v0.5.0 is prepared from this tree; the release tag is created after the randomized-layout result is retained. v0.4.0 and the earlier releases are tagged. The [upstream Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/proof-run.yaml) still pins v0.1.0 at `36f3f4111b6d8cd5cf67d53eaf54e62148fcf3ca`, which predates these commands. The proposed update is in [docs/catalog-entry.yaml](docs/catalog-entry.yaml) and is not in the catalog yet.
 
 Publishing a release does not update an already-installed plugin or running gateway automatically. Workflow execution also needs the [supported host setup](docs/host-integration.md).
 
@@ -320,7 +326,7 @@ python3 -m unittest discover -s benchmarks/cloud-following-pilot -p 'test_*.py' 
 python3 benchmarks/cloud-following-pilot/replay.py
 ```
 
-At the v0.3.1 preparation tree the plugin suite had 187 tests: 146 tests at the v0.2.0 tag, 19 frozen guided-run acceptance tests, 13 persistence, validation, live-binding, hook-order, input-templating and malformed-command regression tests, and 9 durability/fail-closed regression tests. The current suite has 234 tests: 229 plugin behaviour tests and 5 catalog-folder checks. The 229 are those 187 plus 22 fail-closed regression tests (8 malformed-run-state and 14 marker load-failure tests), 9 guide-fidelity tests and 11 guided-strength tests. The benchmark adds 10 driver tests and offline replay of 39 responses across 8 trials. These commands make no model calls. [Verification details](docs/verification.md) document the host checks and individual evidence records.
+At the v0.3.1 preparation tree the plugin suite had 187 tests: 146 tests at the v0.2.0 tag, 19 frozen guided-run acceptance tests, 13 persistence, validation, live-binding, hook-order, input-templating and malformed-command regression tests, and 9 durability/fail-closed regression tests. The current suite has 235 tests: 230 plugin behaviour tests and 5 catalog-folder checks. The 230 are those 187 plus 22 fail-closed regression tests (8 malformed-run-state and 14 marker load-failure tests), 9 guide-fidelity tests and 12 guided-strength tests. The benchmark adds 10 driver tests and offline replay of 39 responses across 8 trials. These commands make no model calls. [Verification details](docs/verification.md) document the host checks and individual evidence records.
 
 ## How protection works
 

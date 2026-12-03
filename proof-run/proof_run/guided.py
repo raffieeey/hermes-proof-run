@@ -193,6 +193,14 @@ def _template(value, slots):
             out = copy.deepcopy(value)
             out["args"] = _template(value.get("args") or {}, slots)
             return out
+        if value.get(_MARKER) == "select":
+            out = copy.deepcopy(value)
+            out["args"] = _template(value.get("args") or {}, slots)
+            out["where"] = [
+                {**condition, "value": _template(condition.get("value"), slots)}
+                for condition in value.get("where") or []
+            ]
+            return out
         return {key: _template(item, slots) for key, item in value.items()}
     if type(value) is bool:
         return value
@@ -239,6 +247,20 @@ def display(template):
         marker = template.get(_MARKER)
         if marker == "live_result":
             return "{{fresh " + live_bindings_mod.marker_name(template) + "}}"
+        if marker == "select":
+            where = ", ".join(
+                f"{condition['field']} {condition['op']} {_json(display(condition.get('value')))}"
+                for condition in template.get("where") or []
+            )
+            order = ", ".join(
+                f"{item['field']} {item['dir']}" for item in template.get("order_by") or []
+            )
+            text = f"{{{{select {template.get('tool')}.{template.get('from')}.{template.get('field')}"
+            if where:
+                text += f" where {where}"
+            if order:
+                text += f" order by {order}"
+            return text + "}}"
         if marker == "input":
             return "{{" + str(template["name"]) + "}}"
         if marker == "concat":
@@ -257,6 +279,9 @@ def display_resolved(template, reads):
     if isinstance(template, dict):
         marker = template.get(_MARKER)
         if marker == "live_result":
+            value, missing = live_bindings_mod.resolve_dynamic(template, reads)
+            return display(template) if missing else value
+        if marker == "select":
             value, missing = live_bindings_mod.resolve_dynamic(template, reads)
             return display(template) if missing else value
         if marker == "concat":
@@ -287,6 +312,128 @@ def _same_read(left: dict, right: dict) -> bool:
         and _canonical(left.get("args_match") or {})
         == _canonical(right.get("args_match") or {})
     )
+
+
+def _selector_for_arg(step: dict, args_template: dict, key: str, slots):
+    """Infer a deterministic selection rule for one demonstrated list choice.
+
+    The demonstration supplies one chosen item. The rule is built from safe,
+    inspectable predicates over the read result: eligibility flags, the
+    warehouse, the full-quantity guard, and a policy order (best-fit for
+    non-perishable, FEFO for perishable). The candidate is accepted only if it
+    selects the demonstrated item from the demonstrated read.
+    """
+    demo = step.get("args", {}).get(key)
+    if type(demo) not in (str, int, float, bool):
+        return None
+    predicates = step.get("preconditions") or []
+    for predicate in predicates:
+        items = predicate.get("value")
+        if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+            continue
+        matches = [item for item in items if item.get(key) == demo]
+        if len(matches) != 1:
+            continue
+        chosen = matches[0]
+        tool = predicate.get("tool")
+        source = predicate.get("field")
+        read_args = predicate.get("args_match") or {}
+        if not isinstance(tool, str) or not isinstance(source, str):
+            continue
+        if not all(key in item for item in items):
+            continue
+        flags = []
+        for flag in ("recalled", "allocated"):
+            if all(isinstance(item.get(flag), bool) for item in items) and chosen.get(flag) is False:
+                flags.append({"field": flag, "op": "==", "value": False})
+        warehouse = None
+        if all(isinstance(item.get("warehouse"), str) for item in items):
+            values = {item["warehouse"] for item in items}
+            if len(values) > 1:
+                warehouse = {"field": "warehouse", "op": "==", "value": chosen["warehouse"]}
+        quantity = args_template.get("quantity")
+        qty_condition = None
+        if type(quantity) in (int, float):
+            qty_condition = {"field": "available", "op": ">=", "value": quantity}
+        elif isinstance(quantity, dict) and quantity.get("$proof"):
+            qty_condition = {"field": "available", "op": ">=", "value": copy.deepcopy(quantity)}
+        perishable = any(
+            p.get("tool") == tool and p.get("field") == "perishable" and p.get("value") is True
+            for p in predicates
+        )
+        id_field = "batch_id" if all("batch_id" in item for item in items) else None
+        def _present(field):
+            return all(field in item and type(item[field]) in (str, int, float, bool) for item in items)
+        available_present = _present("available")
+        expiry_present = _present("expiry")
+        primary = (
+            ([{"field": "expiry", "dir": "asc"}] if perishable and expiry_present else [])
+            + ([{"field": "available", "dir": "asc"}] if not perishable and available_present else [])
+        )
+        if expiry_present:
+            primary += [{"field": "expiry", "dir": "asc"}]
+        if id_field:
+            primary += [{"field": id_field, "dir": "asc"}]
+        alternate = []
+        if expiry_present:
+            alternate += [{"field": "expiry", "dir": "asc"}]
+        if id_field:
+            alternate += [{"field": id_field, "dir": "asc"}]
+        if not perishable and available_present:
+            alternate += [{"field": "available", "dir": "asc"}]
+        semantic = bool(flags or warehouse or qty_condition
+                        or (not perishable and available_present)
+                        or (perishable and expiry_present))
+        if not semantic:
+            return None
+        candidates = []
+        for order in (primary, alternate):
+            for include_warehouse in (True, False):
+                for include_quantity in (True, False):
+                    where = list(flags)
+                    if include_warehouse and warehouse:
+                        where.append(warehouse)
+                    if include_quantity and qty_condition:
+                        where.append(qty_condition)
+                    candidates.append((where, order))
+        demo_qty = step.get("args", {}).get("quantity")
+        for where, order in candidates:
+            filtered = []
+            for item in items:
+                ok = True
+                for condition in where:
+                    right = condition["value"]
+                    if isinstance(right, dict):
+                        right = demo_qty
+                    left = item.get(condition["field"])
+                    if condition["op"] == ">=":
+                        ok = type(left) in (int, float) and type(right) in (int, float) and left >= right
+                    else:
+                        ok = left == right
+                    if not ok:
+                        break
+                if ok:
+                    filtered.append(item)
+            if not filtered:
+                continue
+            try:
+                filtered.sort(key=lambda item: tuple(item.get(part["field"]) for part in order),
+                              reverse=False)
+            except TypeError:
+                continue
+            if filtered[0].get(key) != demo:
+                continue
+            return {
+                "$proof": "select",
+                "tool": tool,
+                "args": _template(read_args, slots),
+                "from": source,
+                "where": where,
+                "order_by": order,
+                "field": key,
+                "require": "first",
+            }
+    return None
 
 
 def build_procedure(snapshot: dict, pairs, deny=None) -> dict:
@@ -420,6 +567,21 @@ def build_procedure(snapshot: dict, pairs, deny=None) -> dict:
                     )
             reads.append(group)
         args_template, used = step_templates[step_index]
+        selectors = []
+        for key in list(args_template):
+            selector = _selector_for_arg(step, args_template, key, slots)
+            if selector is not None:
+                args_template[key] = selector
+                selectors.append(selector)
+        if selectors:
+            def _keep(binding):
+                for selector in selectors:
+                    if (binding["tool"] == selector["tool"]
+                            and binding["field"] == selector["field"]
+                            and binding["recorded"] == step.get("args", {}).get(selector["field"])):
+                        return False
+                return True
+            used = [binding for binding in used if _keep(binding)]
         procedure_steps.append(
             {
                 "tool": step["tool"],
@@ -500,6 +662,13 @@ def _validate_template_json(value, names: frozenset[str], depth: int = 0) -> Non
             if not isinstance(value.get("field"), str) or not isinstance(value.get("tool"), str) or not isinstance(value.get("args"), dict) or not live_bindings_mod.valid_path(value):
                 raise GuidedError("the procedure live-result slot is invalid")
             _validate_template_json(value["args"], names, depth + 1)
+            return
+        if marker == "select":
+            if not live_bindings_mod.valid_selector(value):
+                raise GuidedError("the procedure selector slot is invalid")
+            _validate_template_json(value["args"], names, depth + 1)
+            for condition in value.get("where") or []:
+                _validate_template_json(condition.get("value"), names, depth + 1)
             return
         if marker == "input":
             if value.get("name") not in names:
