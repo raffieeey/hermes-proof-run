@@ -1,7 +1,7 @@
 # Draft for a maintainer-approved PR; this does not update the catalog automatically.
 name: proof-run
 repo: https://github.com/raffieeey/hermes-proof-run
-sha: 581b6e3691c417c21d158127aa0eb8544ad9e842
+sha: c6412e9fb9bd4e41700b422f704d49432aec77d0
 subdir: proof-run
 description: "Proof Run records a successful Hermes task at the tool boundary and saves it as a procedure with named inputs. A guided run tells a cheaper follower each step and checks every action before it executes; strict exact guards and checked-execution workflows remain available beside it."
 maintainer: raffieeey
